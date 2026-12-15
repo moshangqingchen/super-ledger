@@ -6,7 +6,13 @@
 $ErrorActionPreference = 'Stop'
 $Tools = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Android = Split-Path -Parent $Tools
-if(!$Apk) { $Apk = Join-Path $Android 'release\SuperLedger-Mobile-1.3.2.apk' }
+if(!$Apk) {
+  $Project = Split-Path -Parent $Android
+  $Package = Get-Content -LiteralPath (Join-Path $Project 'package.json') -Encoding UTF8 -Raw | ConvertFrom-Json
+  $Bundled = @($Package.build.extraResources | Where-Object { $_.from -match '^android/release/SuperLedger-Mobile-\d+\.\d+\.\d+\.apk$' })
+  if($Bundled.Count -ne 1) { throw 'Expected one bundled Android release in package.json.' }
+  $Apk = Join-Path $Project $Bundled[0].from
+}
 $Source = Join-Path $Android 'app\src\main\java\com\moneylab\superledger\mobile\UpdatePolicy.java'
 $Key = Join-Path $Android 'app\src\main\res\raw\update_public_key.der'
 $Jar = Join-Path $Tools 'lib\json-20240303.jar'

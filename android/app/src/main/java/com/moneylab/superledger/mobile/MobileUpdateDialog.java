@@ -113,7 +113,7 @@ public final class MobileUpdateDialog {
         Button button = new Button(activity); button.setText(title); button.setTag(tag); button.setAllCaps(false);
         button.setTextSize(14); button.setTextColor(primary ? Color.WHITE : MobileStyle.ACCENT);
         button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        button.setBackground(MobileStyle.ripple(activity, primary ? MobileStyle.ACCENT : MobileStyle.SOFT, 13));
+        button.setBackground(MobileStyle.buttonBackground(activity, primary));
         button.setMinHeight(dp(48)); button.setMinimumHeight(dp(48)); button.setPadding(dp(16), dp(12), dp(16), dp(12)); button.setElevation(0);
         button.setOnClickListener(view -> action.run()); return button;
     }
@@ -133,7 +133,7 @@ public final class MobileUpdateDialog {
     }
     private void versionStrip(LinearLayout content, AppUpdater.Snapshot state) {
         LinearLayout strip = row(); strip.setPadding(dp(15), dp(15), dp(15), dp(15));
-        strip.setBackground(MobileStyle.outlined(activity, 0xFFF8F8FE, MobileStyle.LINE, 15));
+        strip.setBackground(MobileStyle.outlined(activity, MobileStyle.BG, MobileStyle.LINE, 15));
         LinearLayout current = column(); current.addView(text("当前版本", 11, MobileStyle.MUTED, false)); gap(current, 7); current.addView(text(currentVersion(), 15, MobileStyle.INK, true));
         strip.addView(current, new LinearLayout.LayoutParams(0, -2, 1));
         if (!state.version.isEmpty()) {

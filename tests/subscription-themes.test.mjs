@@ -27,7 +27,7 @@ function motifPath(value) {
 const appSource = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
 
 function compactCard({ hidden = false, sub = {}, balance = 500 } = {}) {
-  const [source] = /function subscriptionCompact\(s,status,currentBalances\)\{[\s\S]*?\r?\n\}\r?\n/.exec(appSource);
+  const source = appSource.slice(appSource.indexOf('function subscriptionSwitch('), appSource.indexOf('function showBookingPlan('));
   const account = { id: 'a', name: '钱包' };
   const render = new Function(
     'hidden', 'esc', 'icon', 'subIcon', 'accountById', 'accountCurrency', 'accountLogo', 'accountLabel', 'subscriptionMoney', 'subscriptionDifferenceMoney', 'subscriptionPeriodLabel',
@@ -36,7 +36,7 @@ function compactCard({ hidden = false, sub = {}, balance = 500 } = {}) {
     id => (id === 'a' ? account : undefined), () => 'USD', () => '<span class="account-logo"></span>', () => '钱包账户', s => `USD ${s.amount / 100}`, (units, code) => `${code} ${units / 100}`, subscriptionPeriodLabel);
   return render(
     { id: 's1', name: 'Claude', tier: 'Pro', amount: 300, accountId: 'a', recurring: true, active: true, note: '私密备注', linkedAccounts: [{ type: 'email', value: 'login@example.com' }], ...sub },
-    { tone: 'soon', label: '26 天后到期', date: '2026-12-02' },
+    { tone: 'soon', label: '26 天后到期', date: '2026-12-02', due: sub.recurring === false ? null : '2026-12-02' },
     { a: balance },
   );
 }
@@ -46,10 +46,16 @@ test('compact subscription cards keep the key facts and leave the details to the
   for (const expected of ['is-compact', 'data-expiry="soon"', 'Claude', 'Pro', 'USD 3', '/ 月', '26 天后到期', '2026-12-02', '余额充足', 'data-action="edit-subscription"']) {
     assert.ok(html.includes(expected), `missing ${expected}`);
   }
-  for (const detail of ['私密备注', 'login@example.com', '关联登录账号', 'toggle-subscription', '按当前余额比较']) {
+  for (const detail of ['私密备注', 'login@example.com', '关联登录账号', '按当前余额比较']) {
     assert.ok(!html.includes(detail), `should not show ${detail}`);
   }
-  assert.match(compactCard({ sub: { active: false } }), /paused[\s\S]*记账已暂停/);
+  const paused = compactCard({ sub: { active: false } });
+  assert.match(paused, /paused[\s\S]*记账已暂停/);
+  assert.match(paused, /title="恢复Claude自动记账"/);
+  assert.match(html, /title="暂停Claude自动记账"/);
+  assert.match(paused, /aria-checked="false".*data-action="toggle-subscription"/);
+  assert.match(html, /aria-checked="true".*data-action="toggle-subscription"/);
+  assert.doesNotMatch(paused + compactCard({ sub: { recurring: false } }), /compact-funding|余额不足|余额充足/);
   assert.ok(compactCard({ sub: { name: '<img src=x>' } }).includes('&lt;img src=x>'));
 });
 
@@ -60,6 +66,7 @@ test('compact funding states the shortfall and masks it in privacy mode', () => 
   const masked = compactCard({ balance: 100, hidden: true });
   assert.ok(masked.includes('aria-label="金额已隐藏">••••'));
   assert.ok(!masked.includes('USD 2'));
+  assert.ok(!masked.includes('USD 3'));
   assert.match(compactCard({ balance: 300 }), /data-funding="enough"[\s\S]*余额充足/);
   assert.doesNotMatch(compactCard({ sub: { accountId: 'gone' } }), /compact-funding/);
 });
@@ -82,7 +89,9 @@ test('compact cards leave the detailed subgrid and motifs stay whole in both vie
   assert.equal(declarations('.subscription-grid.is-compact > :is(.subscription-card, .add-card)')?.get('grid-row'), 'auto');
   assert.equal(declarations('.subscription-grid > .subscription-card.is-compact')?.get('display'), 'flex');
   assert.equal(declarations('.subscription-grid > .subscription-card::before')?.has('mask-image'), false);
-  assert.ok(readFileSync(new URL('claude.svg', motifDirectory), 'utf8').includes('shape-rendering="crispEdges"'), 'the Claude mascot keeps blocky edges');
+  const motifs = readdirSync(motifDirectory).filter(name => name.endsWith('.svg'));
+  const designs = new Set(motifs.map(name => readFileSync(new URL(name, motifDirectory), 'utf8')));
+  assert.equal(designs.size, motifs.length, 'services use distinct illustrations');
 });
 
 test('every subscription catalog service and the generic fallback define a complete theme', () => {

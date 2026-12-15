@@ -1,4 +1,4 @@
-import { transactionCnyAmount } from '../engine.mjs';
+import { createTransactionValuer } from '../engine.mjs';
 import { expenseCategories, incomeCategories } from './ledger-categories.mjs';
 
 function monthParts(month) {
@@ -26,17 +26,55 @@ export function monthSequence(endMonth, count = 6) {
   });
 }
 
-/** Preserve the ledger's later-entry-first order for transactions on the same day. */
-export function sortedLedgerRows(rows, allRows = rows) {
-  const indices = new Map(allRows.map((row, index) => [row.id, index]));
-  return [...rows].sort((a, b) => b.date.localeCompare(a.date)
-    || (indices.get(b.id) ?? -1) - (indices.get(a.id) ?? -1));
+/** Read in reverse insertion order, then sort only distinct ISO dates. */
+function newestEntries(rows, matches, limit = rows.length) {
+  const byDate = new Map();
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    if (matches && !matches(row)) continue;
+    const day = byDate.get(row.date);
+    if (!day) byDate.set(row.date, [row]);
+    else if (day.length < limit) day.push(row);
+  }
+  const result = [];
+  for (const date of [...byDate.keys()].sort().reverse()) {
+    for (const row of byDate.get(date)) {
+      result.push(row);
+      if (result.length === limit) return result;
+    }
+  }
+  return result;
 }
 
-function addTransaction(total, transaction, state) {
+/** Array.filter preserves ledger order, so common search and month slices need no ID index. */
+function inLedgerOrder(rows, ledger) {
+  let next = 0;
+  for (const row of ledger) {
+    if (row !== rows[next]) continue;
+    next++;
+    if (next === rows.length) return true;
+  }
+  return false;
+}
+
+/** Reordered results and copies still resolve date ties against the original ledger. */
+export function sortedLedgerRows(rows, allRows = rows) {
+  if (rows.length < 2) return [...rows];
+  if (rows === allRows || inLedgerOrder(rows, allRows)) return newestEntries(rows);
+  const indices = new Map();
+  for (const row of rows) indices.set(row.id, -1);
+  for (let i = 0; i < allRows.length; i++) {
+    const id = allRows[i].id;
+    if (indices.has(id)) indices.set(id, i);
+  }
+  return [...rows].sort((a, b) => a.date === b.date
+    ? indices.get(b.id) - indices.get(a.id) : a.date > b.date ? -1 : 1);
+}
+
+function addTransaction(total, transaction, valueInCny) {
   total.count += 1;
   if (transaction.type === 'income' || transaction.type === 'expense') {
-    total[transaction.type] += transactionCnyAmount(transaction, state);
+    total[transaction.type] += valueInCny(transaction);
   }
 }
 
@@ -46,9 +84,10 @@ export function monthlySeries(state, endMonth, count = 6) {
     month, income: 0, expense: 0, balance: 0, count: 0,
   }));
   const byMonth = new Map(series.map(row => [row.month, row]));
+  const valueInCny = createTransactionValuer(state);
   for (const transaction of state.transactions) {
     const total = byMonth.get(transaction.date.slice(0, 7));
-    if (total) addTransaction(total, transaction, state);
+    if (total) addTransaction(total, transaction, valueInCny);
   }
   for (const total of series) total.balance = total.income - total.expense;
   return series;
@@ -63,16 +102,17 @@ export function monthComparison(current, previous) {
   };
 }
 
-export function groupTransactionsByDay(rows, state) {
+export function groupTransactionsByDay(rows, state, { ordered = false } = {}) {
   const byDate = new Map();
-  for (const transaction of sortedLedgerRows(rows, state.transactions)) {
+  const valueInCny = createTransactionValuer(state);
+  for (const transaction of ordered ? rows : sortedLedgerRows(rows, state.transactions)) {
     let group = byDate.get(transaction.date);
     if (!group) {
       group = { date: transaction.date, rows: [], income: 0, expense: 0, count: 0 };
       byDate.set(transaction.date, group);
     }
     group.rows.push(transaction);
-    addTransaction(group, transaction, state);
+    addTransaction(group, transaction, valueInCny);
   }
   return [...byDate.values()];
 }
@@ -80,6 +120,7 @@ export function groupTransactionsByDay(rows, state) {
 /** Only spending belongs in the expense breakdown; transfers never inflate its totals. */
 export function categorySummary(rows, state) {
   const byCategory = new Map();
+  const valueInCny = createTransactionValuer(state);
   for (const transaction of rows) {
     if (transaction.type !== 'expense') continue;
     let group = byCategory.get(transaction.category);
@@ -87,7 +128,7 @@ export function categorySummary(rows, state) {
       group = { category: transaction.category, amount: 0, count: 0 };
       byCategory.set(transaction.category, group);
     }
-    group.amount += transactionCnyAmount(transaction, state);
+    group.amount += valueInCny(transaction);
     group.count += 1;
   }
   for (const [category, budget] of Object.entries(state.settings?.categoryBudgets || {})) {
@@ -105,9 +146,10 @@ export function dailySeries(state, month, today) {
     return { date, income: 0, expense: 0, count: 0, future: date > today };
   });
   const byDate = new Map(series.map(row => [row.date, row]));
+  const valueInCny = createTransactionValuer(state);
   for (const transaction of state.transactions) {
     const total = byDate.get(transaction.date);
-    if (total) addTransaction(total, transaction, state);
+    if (total) addTransaction(total, transaction, valueInCny);
   }
   return series;
 }
@@ -152,7 +194,7 @@ function frequentValues(rows, valuesFor) {
 
 export function transactionQuickCategories(state, type) {
   if (!['expense', 'income'].includes(type)) return [];
-  const rows = sortedLedgerRows(state.transactions.filter(row => row.type === type), state.transactions).slice(0, 200);
+  const rows = newestEntries(state.transactions, row => row.type === type, 200);
   const builtin = type === 'income' ? incomeCategories : expenseCategories;
   return [...new Set([...frequentValues(rows, row => [row.category]), ...builtin])].slice(0, 5);
 }
@@ -160,7 +202,7 @@ export function transactionQuickCategories(state, type) {
 export function transactionQuickAccounts(state) {
   if (state.accounts.length <= 5) return [...state.accounts];
   const byId = new Map(state.accounts.map(account => [account.id, account]));
-  const rows = sortedLedgerRows(state.transactions).slice(0, 200);
+  const rows = newestEntries(state.transactions, null, 200);
   const ranked = frequentValues(rows, row => [row.accountId, row.type === 'transfer' ? row.toAccountId : null]);
   return [...new Set([...ranked, ...byId.keys()])].filter(id => byId.has(id)).slice(0, 4)
     .map(id => byId.get(id));
@@ -172,8 +214,9 @@ export function frequentExpenses(state, today, defaultAccountId) {
   const accounts = new Set(state.accounts.map(account => account.id));
   const fallback = accounts.has(defaultAccountId) ? defaultAccountId : state.accounts[0]?.id || '';
   const groups = new Map();
-  for (const row of sortedLedgerRows(state.transactions)) {
-    if (row.type !== 'expense' || row.subscriptionId || row.date < earliest || row.date > today || !row.title.trim()) continue;
+  const recent = newestEntries(state.transactions, row => row.type === 'expense'
+    && !row.subscriptionId && row.date >= earliest && row.date <= today && row.title.trim());
+  for (const row of recent) {
     if (!groups.has(row.title)) groups.set(row.title, {
       title: row.title, category: row.category,
       accountId: accounts.has(row.accountId) ? row.accountId : fallback,
@@ -181,9 +224,9 @@ export function frequentExpenses(state, today, defaultAccountId) {
     });
     groups.get(row.title).count++;
   }
-  // Map insertion already resolves same-day ties in ledger order.
+  // Stable sorting retains the latest date and ledger position for tied counts.
   return [...groups.values()].filter(item => item.count >= 2)
-    .sort((a, b) => b.count - a.count || b.date.localeCompare(a.date)).slice(0, 4);
+    .sort((a, b) => b.count - a.count).slice(0, 4);
 }
 
 /** CNY cent valuations are supplied by getCnyBalances; debts never dilute shares. */

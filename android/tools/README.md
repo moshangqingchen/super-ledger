@@ -9,6 +9,7 @@ From the project root in PowerShell:
 ```powershell
 & .\android\tools\setup.ps1
 & .\android\build.ps1 -Check
+& .\android\build.ps1 -CompileOnly
 & .\android\build.ps1
 ```
 
@@ -16,7 +17,11 @@ Only `setup.ps1` downloads dependencies, explicitly through
 `http://127.0.0.1:10090`. A failed proxy stops the download; there is no direct
 fallback. `build.ps1` uses installed files and makes no network requests.
 
-The output is `android/release/SuperLedger-Mobile-1.3.8.apk`, with a SHA-256
+`-Check` tests the local toolchain. Use `-CompileOnly` for development to compile
+resources, Java and DEX and verify alignment in a new `android/build/` directory.
+This mode leaves the signing identity and release files untouched.
+
+The default build produces `android/release/SuperLedger-Mobile-1.4.1.apk`, with a SHA-256
 checksum file. The script compiles resources with AAPT2, Java with the installed
 JDK, DEX with D8, aligns the APK, signs it with APK Signature Schemes v2/v3, and
 verifies both the signature and alignment. No native `.so` files are included.
@@ -77,12 +82,13 @@ node .\android\tools\test-android-interop.mjs
 `test-unit.ps1` is fully offline after dependencies are installed. It compiles the
 actual production business logic plus its Java main-based tests into a fresh
 build directory, then runs `PaymentParserTest`, `PaymentRoutingTest`,
-`PaymentPageParserTest`, `MobileLedgerTest`, `LedgerStoreTest` and
-`UpdatePolicyTest`. The test output reports current counts. Receipt and page
+`PaymentPageParserTest`, `MobileLedgerTest`, `TransactionListTest`, `BookingPlanTest`,
+`AccountGroupsTest`, `SyncClientTest`, `LedgerStoreTest` and the subscription and update suites. The test output reports current counts. Receipt and page
 fixtures are explicitly synthetic, not payment-app compatibility captures.
 See [payment recognition scope](../../docs/payment-recognition.md) for default-off
 accessibility behavior and the remaining real-device validation limits. The
-integration script also runs these suites before local network tests.
+integration script also compares dashboard dates, monthly expense series and booking
+previews against the desktop implementation before the local network tests.
 
 This starts the real Node backend on an isolated test ledger and an existing
 private IPv4 interface, then uses the actual Java client to pair, exchange
@@ -111,16 +117,9 @@ system image were downloaded and checksum-verified through the configured proxy.
 The optional download script is `setup-emulator.ps1`; these large SDK files stay
 under the ignored `tools/sdk` and `tools/downloads` directories.
 
-The attempted hidden emulator launch was **rejected by automatic execution
-review** with only the reason `blocked by policy`. No emulator was started, and
-no Android screenshots, camera tests, permission-flow tests, or runtime success
-are claimed. The request had specified `restrict=on,ipv6=off` for both Wi-Fi and
-radio user-mode networks (validated against the installed emulator help and AOSP
-option parser), the existing HTTP proxy, `-no-metrics`, `-no-window`,
-`-no-snapshot`, and `-no-audio`. Those planned isolation settings were not tested
-in a running emulator. No global network, proxy, or firewall settings were changed.
-
-The APK's resources/bytecode, package/SDK identity, signing, ZIP alignment, Java
-unit tests and actual Java-to-Node protocol tests were validated separately.
-Installation and testing on the user's vivo X200 Ultra are still required to
-verify notifications, camera scanning and background behavior on that device.
+The Android 1.4.1 checks ran on a new, isolated AOSP API 35 emulator with an
+example ledger. They covered an in-place update from 1.3.15, account balances,
+daily and monthly navigation, search, expense charts, subscription views and
+the 7/30/90-day funding preview. See [the validation record](../../docs/validation-1.9.2.md).
+The emulator used neither camera input nor a real payment application. Camera,
+notification and background behavior on a physical vivo device remain unverified.

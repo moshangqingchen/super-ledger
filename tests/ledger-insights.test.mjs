@@ -92,6 +92,26 @@ test('expense categories include custom names and counts, exclude income and tra
   assert.deepEqual(state, before);
 });
 
+test('all report views recheck the current accounts but value each row at its own historical rate', () => {
+  const state = fixture([
+    transaction('one', 'expense', 101, '2026-11-08', { accountId: 'usd', currency: 'USD', cnyRate: '7.25' }),
+    transaction('two', 'expense', 101, '2026-11-08', { accountId: 'usd', currency: 'USD', cnyRate: '7.5' }),
+  ]);
+  const reports = [
+    () => monthlySeries(state, '2026-11', 1)[0].expense,
+    () => dailySeries(state, '2026-11', '2026-11-08')[7].expense,
+    () => groupTransactionsByDay(state.transactions, state)[0].expense,
+    () => categorySummary(state.transactions, state)[0].amount,
+  ];
+  for (const report of reports) assert.equal(report(), 732 + 758);
+  state.accounts[1].cnyRate = '5';
+  for (const report of reports) assert.equal(report(), 732 + 758);
+  state.accounts[1] = { ...state.accounts[1], currency: 'EUR' };
+  for (const report of reports) assert.throws(report, /交易币种与账户币种不一致/);
+  state.accounts.pop();
+  for (const report of reports) assert.throws(report, /交易的账户不存在/);
+});
+
 test('indexed ordering is identical to the old indexOf comparator for full and filtered ledgers', () => {
   const rows = Array.from({ length: 700 }, (_, index) => transaction(
     `tx-${index}`, index % 2 ? 'expense' : 'income', index + 1,
@@ -105,6 +125,17 @@ test('indexed ordering is identical to the old indexOf comparator for full and f
   const tied = [transaction('first', 'expense', 1, '2026-11-08'), transaction('second', 'expense', 1, '2026-11-08')];
   assert.deepEqual(sortedLedgerRows(tied).map(row => row.id), ['second', 'first']);
   assert.deepEqual(rows.map(row => row.id), originalIds);
+});
+
+test('sorting reordered copies preserves caller fields and resolves tied dates by original ID position', () => {
+  const ledger = ['first', 'second', 'third'].map(id => transaction(id, 'expense', 100, '2026-11-08'));
+  const copy = row => ({ ...row, note: 'edited in draft' });
+  const rows = [copy(ledger[2]), copy(ledger[0]), copy(ledger[1])];
+  const sorted = sortedLedgerRows(rows, ledger);
+  assert.deepEqual(sorted.map(item => item.id), ['third', 'second', 'first']);
+  assert.equal(sorted[1], rows[2]);
+  assert.deepEqual(rows.map(item => item.id), ['third', 'first', 'second']);
+  assert.equal(ledger[1].note, '');
 });
 
 test('daily series includes empty slots, leap days and future markers independently of income scale', () => {

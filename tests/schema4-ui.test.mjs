@@ -38,7 +38,7 @@ function renderer(state = fixture()) {
   const declarations = [source.match(/^const esc = .+$/m)[0],
     ...['field', 'footer'].map(name => source.match(new RegExp(`function ${name}\\([^\\n]+`))[0]),
     section('function budgetModal()', 'function confirmModal('),
-    section('function calendarModal()', 'async function download('),
+    section('function calendarModal(', 'async function download('),
     section("document.addEventListener('submit',", "document.addEventListener('compositionend',"),
   ].join('\n');
   const api = new Function('environment', `with(environment){ ${declarations}; return {budgetModal, customCategoriesModal, calendarModal}; }`)(env);

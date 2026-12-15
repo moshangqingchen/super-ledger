@@ -105,7 +105,7 @@ function fixture(rows = [], revision = 0) {
 function undoHarness({ state = fixture(['before'], 2), latest = state, now = 0, apiError, commitResult = true, lastError, commitError } = {}) {
   const calls = [], messages = [];
   const environment = {
-    state, busy: false, Date: { now: () => now }, restoreDeletion,
+    state, busy: false, $: () => null, Date: { now: () => now }, restoreDeletion,
     toast: message => messages.push(message),
     api: async path => {
       calls.push({ type: 'api', path });
@@ -288,4 +288,14 @@ test('goal adjustment modal masks all three amounts and escapes the goal name an
       assert.match(rendered.body, /¥ 864\.20/);
     }
   }
+});
+
+test('an undo read that finishes after an editor opens does not replace the draft', async () => {
+  const h = undoHarness({latest: fixture(['new'], 8)});
+  const result = h.undo({}, 6000);
+  h.environment.$ = () => ({});
+  await result;
+  assert.equal(h.environment.state.revision, 2);
+  assert.deepEqual(h.calls.map(c => c.type), ['api']);
+  assert.match(h.messages[0], /已保留填写内容/);
 });

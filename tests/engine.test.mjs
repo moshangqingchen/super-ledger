@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  makeInitialState, makeEmptyState, validateState, applyRecurring, getBalances,
+  makeInitialState, makeEmptyState, validateState, applyRecurring, getBalances, isValidDate,
   moneyToCents, addMonthsDue, setSubscriptionActive, nextSubscriptionDue, replaceRecord,
   beijingDateTime, subscriptionDueHour, subscriptionExpiryStatus, upgradeSchemaVersion,
   reconcileSubscriptionExpiry, resetSubscriptionExpiry,
@@ -37,6 +37,36 @@ test('month ends clamp independently, including leap years and year transitions'
   assert.equal(addMonthsDue('2024-12-31', 1, 31), '2025-01-31');
   assert.equal(addMonthsDue('2024-02-29', 1, 31), '2024-03-31');
   assert.throws(() => addMonthsDue('2024-02-30', 1, 31));
+});
+
+test('calendar validation rejects day zero and distinguishes leap centuries within the supported range', () => {
+  for (const date of ['1900-01-01', '1900-02-28', '2000-02-29', '2100-02-28', '2199-12-31']) {
+    assert.equal(isValidDate(date), true, date);
+  }
+  for (const date of ['1899-12-28', '1900-02-29', '2000-02-30', '2026-04-31', '2026-11-00',
+    '2026-00-20', '2026-11-01\n', '2026-11-1', '2100-02-29', '2200-01-01']) {
+    assert.equal(isValidDate(date), false, date);
+  }
+});
+
+test('long-running quarterly schedules fill a historical gap before the next month-end Beijing charge', () => {
+  const state = fixture('1999-11-30', 31);
+  const sub = state.subscriptions[0];
+  Object.assign(sub, { intervalMonths: 3, billingHour: 9 });
+  upgradeSchemaVersion(state);
+  for (let i = 0; i < 105; i++) {
+    const month = new Date(Date.UTC(1999, 10 + i * 3, 1)).toISOString().slice(0, 7);
+    if (month !== '2000-02') sub.processedOccurrences.push(`music:${month}`);
+  }
+  sub.processedOccurrences.reverse();
+  const before = new Date('2026-02-28T00:59:59Z');
+  assert.equal(nextSubscriptionDue(sub, before), '2000-02-29');
+  const caughtUp = applyRecurring(state, before);
+  assert.deepEqual(caughtUp.added.map(row => row.date), ['2000-02-29']);
+  assert.equal(nextSubscriptionDue(caughtUp.state.subscriptions[0], before), '2026-02-28');
+  const onTime = applyRecurring(caughtUp.state, new Date('2026-02-28T01:00:00Z'));
+  assert.deepEqual(onTime.added.map(row => row.date), ['2026-02-28']);
+  assert.equal(nextSubscriptionDue(onTime.state.subscriptions[0], '2026-02-28'), '2026-05-31');
 });
 
 test('recurring bookings catch up at exact due dates without mutating input or double counting', () => {
@@ -502,6 +532,25 @@ test('an existing paid occurrence repairs its marker without requiring or deduct
   assert.equal(getBalances(repaired.state, '2026-11-08').bank, 0);
   assert.deepEqual(repaired.state.subscriptions[0].processedOccurrences, ['music:2026-11']);
   assert.deepEqual(repaired.state.subscriptions[0].expiryRenewal, paid.subscriptions[0].expiryRenewal);
+});
+
+test('unfunded earlier periods do not hide a later recorded charge missing its marker', () => {
+  const state = fixture();
+  state.accounts[0].openingBalance = 1800;
+  state.transactions = [{
+    id: 'already-paid', type: 'expense', amount: 1800, accountId: 'bank', category: '会员订阅',
+    title: '音乐', date: '2024-03-31', note: '', subscriptionId: 'music', occurrenceKey: 'music:2024-03',
+  }];
+  const waiting = applyRecurring(state, '2024-04-30');
+  assert.equal(waiting.added.length, 0);
+  assert.deepEqual(waiting.state.subscriptions[0].processedOccurrences, ['music:2024-03']);
+  assert.equal(nextSubscriptionDue(waiting.state.subscriptions[0], '2024-04-30'), '2024-01-31');
+  waiting.state.transactions.push({ id: 'funds', type: 'income', amount: 3600, accountId: 'bank',
+    title: '充值', date: '2024-04-30', category: '其他收入', note: '' });
+  const paid = applyRecurring(waiting.state, '2024-04-30');
+  assert.deepEqual(paid.added.map(tx => tx.date), ['2024-01-31', '2024-02-29']);
+  assert.equal(nextSubscriptionDue(paid.state.subscriptions[0], '2024-04-30'), '2024-04-30');
+  assert.equal(getBalances(paid.state).bank, 0);
 });
 
 test('funding checks use exact account currency units without borrowing another account or converted value', () => {

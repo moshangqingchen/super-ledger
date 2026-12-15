@@ -86,6 +86,32 @@ test('quick accounts keep all small collections and otherwise rank recent valid 
   assert.deepEqual(transactionQuickAccounts(state).map(item => item.id), ['e', 'a', 'b', 'c']);
 });
 
+test('recent shortcuts take exactly 200 latest matching entries, including out-of-order imports on a tied day', () => {
+  const state = fixture([
+    expense('first', { category: '第一笔', accountId: 'f' }),
+    ...Array.from({ length: 199 }, (_, i) => expense(`lunch-${i}`, { accountId: 'a' })),
+    expense('newest', { category: '最后一笔', accountId: 'e' }),
+    ...Array.from({ length: 220 }, (_, i) => expense(`import-${i}`, { date: '2026-11-08', category: '补录', accountId: 'f' })),
+  ]);
+  state.accounts = ['a', 'b', 'c', 'd', 'e', 'f'].map(id => account(id));
+  assert.deepEqual(transactionQuickAccounts(state).map(item => item.id), ['a', 'e', 'b', 'c']);
+  assert.deepEqual(transactionQuickCategories(state, 'expense').slice(0, 2), ['餐饮美食', '最后一笔']);
+  assert.equal(transactionQuickCategories(state, 'expense').includes('第一笔'), false);
+});
+
+test('tied expense suggestions keep insertion order within a date and ignore later imports of old transactions', () => {
+  const state = fixture([
+    expense('one', { title: '午餐', category: '近期' }), expense('two', { title: '咖啡' }),
+    expense('three', { title: '咖啡', date: '2026-11-06' }),
+    expense('four', { title: '午餐', date: '2026-11-08', category: '旧分类' }),
+    expense('five', { title: '出行', date: '2026-11-08' }),
+    expense('six', { title: '出行', date: '2026-11-07' }),
+  ]);
+  const items = frequentExpenses(state, '2026-11-09');
+  assert.deepEqual(items.map(item => item.title), ['咖啡', '午餐', '出行']);
+  assert.equal(items[1].category, '近期');
+});
+
 test('frequent expense suggestions exclude automatic, non-expense, future and older records at the 90-day boundary', () => {
   const state = fixture([
     expense('at-start', { date: '2026-08-12' }), expense('today'),

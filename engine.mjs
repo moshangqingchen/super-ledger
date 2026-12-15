@@ -1,9 +1,10 @@
-import { accountCurrency, currencyRate, currencyInfo, parseMoney, toCnyCents } from './currencies.mjs';
+import { MAX_NATIVE_UNITS, accountCurrency, currencyRate, currencyInfo, parseMoney, toCnyCents } from './currencies.mjs';
 import { appleBalanceRegion, isAppleBalance } from './account-presets.mjs';
 import { expenseCategories, incomeCategories } from './assets/ledger-categories.mjs';
 
 /** Balances and transactions use integer units of their account currency; reports use CNY cents. */
-export const MAX_MONEY = 1_000_000_000_000;
+export const MAX_MONEY = MAX_NATIVE_UNITS;
+const MAX_TRANSACTIONS = 100_000;
 export const subscriptionAccountTypes = Object.freeze([
   { id: 'email', label: '邮箱' },
   { id: 'apple', label: 'Apple 账户' },
@@ -15,7 +16,7 @@ export const subscriptionAccountTypes = Object.freeze([
 ].map(item => Object.freeze(item)));
 const SUBSCRIPTION_ACCOUNT_TYPES = new Set(subscriptionAccountTypes.map(item => item.id));
 const BUILTIN_CATEGORIES = new Set([...expenseCategories, ...incomeCategories]);
-const DATE_PATTERN = /^(19\d{2}|20\d{2}|21\d{2})-(0[1-9]|1[0-2])-([0-2]\d|3[01])$/;
+const DATE_PATTERN = /^(?:19|20|21)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/;
 const ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 const clone = value => structuredClone(value);
@@ -83,8 +84,9 @@ function uniqueIds(items, label, maxLength = 128) {
 
 export function isValidDate(value) {
   if (typeof value !== 'string' || !DATE_PATTERN.test(value)) return false;
+  if (value.slice(8) <= '28') return true;
   const [year, month, day] = value.split('-').map(Number);
-  return day >= 1 && day <= new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return day <= new Date(Date.UTC(year, month, 0)).getUTCDate();
 }
 function date(value, label) { if (!isValidDate(value)) fail(`${label}必须是1900至2199年的有效 YYYY-MM-DD 日期`); }
 
@@ -131,16 +133,22 @@ export function subscriptionIntervalMonths(sub) {
   return interval;
 }
 
+/** One-time and monthly plans both omit intervalMonths but have different schedules. */
+export function subscriptionCycleChanged(previous, sub) {
+  return subscriptionIntervalMonths(previous) !== subscriptionIntervalMonths(sub)
+    || previous.recurring !== sub.recurring;
+}
+
 /** Convert each occurrence to CNY first, then round the monthly average half up to a cent. */
 export function subscriptionMonthlyCnyAmount(sub, account) {
-  const amount = toCnyCents(sub.amount, accountCurrency(account), currencyRate(account));
+  const amount = toCnyCents(sub.amount, accountCurrency(account), account?.cnyRate);
   const interval = BigInt(subscriptionIntervalMonths(sub));
   return Number((BigInt(amount) + interval / 2n) / interval);
 }
 
 /** Annual estimates use full occurrence prices, never the rounded monthly average. */
 export function subscriptionAnnualCnyAmount(sub, account) {
-  return toCnyCents(sub.amount, accountCurrency(account), currencyRate(account)) * (12 / subscriptionIntervalMonths(sub));
+  return toCnyCents(sub.amount, accountCurrency(account), account?.cnyRate) * (12 / subscriptionIntervalMonths(sub));
 }
 
 function renewedExpiry(renewal, sub) {
@@ -236,7 +244,7 @@ export function validateState(state) {
     }
   }
   array(state.accounts, '账户', 100);
-  array(state.transactions, '交易', 100_000);
+  array(state.transactions, '交易', MAX_TRANSACTIONS);
   array(state.subscriptions, '订阅', 1000);
   array(state.goals, '储蓄目标', 1000);
   if (state.schemaVersion < 4 && hasSchema4Fields(state)) fail('订阅周期、分类预算、自定义分类和心愿目标日期需要使用版本 4，请使用支持这些功能的新版应用保存');
@@ -265,7 +273,6 @@ export function validateState(state) {
     if (own(account, 'rateSource')) string(account.rateSource, '账户汇率来源', 120);
     integer(account.openingBalance, '账户期初余额', -MAX_MONEY);
     color(account.color, '账户颜色');
-    accountCurrency(account);
     currencyRate(account);
   }
   if (state.schemaVersion === 1 && state.accounts.some(account => accountCurrency(account) !== 'CNY')) fail('外币账本需要使用版本 2，请使用支持多币种的新版应用保存');
@@ -279,8 +286,7 @@ export function validateState(state) {
     const recordedCurrency = currencyInfo(tx.currency === undefined ? 'CNY' : tx.currency).code;
     if (recordedCurrency !== sourceCurrency) fail('交易币种与账户币种不一致，已有账单账户不能直接更改币种');
     // Snapshots prevent later edits to an account's valuation rate from rewriting paid history.
-    currencyRate({ currency: recordedCurrency, ...(own(tx, 'cnyRate') ? { cnyRate: tx.cnyRate } : {}) });
-    const convertedAmount = transactionCnyAmount(tx);
+    const convertedAmount = toCnyCents(tx.amount, recordedCurrency, tx.cnyRate);
     // Version 1 historically permits arbitrarily large gross turnover with a safe net balance.
     // Version 2 and later bound converted totals before they reach number-based UI charts.
     if (state.schemaVersion >= 2 && tx.type !== 'transfer') {
@@ -337,7 +343,7 @@ export function validateState(state) {
     const account = accountById.get(sub.accountId);
     const subCurrency = currencyInfo(sub.currency === undefined ? 'CNY' : sub.currency).code;
     if (subCurrency !== accountCurrency(account)) fail('订阅币种与扣款账户币种不一致');
-    const convertedAmount = toCnyCents(sub.amount, subCurrency, currencyRate(account));
+    const convertedAmount = toCnyCents(sub.amount, subCurrency, account.cnyRate);
     if (sub.category !== '会员订阅') fail('订阅分类必须为会员订阅');
     date(sub.startDate, '首次扣款日期');
     if (own(sub, 'startHour')) integer(sub.startHour, '首次扣账小时', 0, 23);
@@ -391,8 +397,8 @@ export function validateState(state) {
   return true;
 }
 
-/** Omit asOfDate for all recorded entries; supply today's date for current balances. */
-export function getBalances(state, asOfDate) {
+/** Scan once for native balances, current CNY valuations and net worth at the same cutoff. */
+export function getBalanceSnapshot(state, asOfDate) {
   if (asOfDate !== undefined) date(asOfDate, '余额截止日期');
   const exact = Object.create(null);
   for (const account of state.accounts) exact[account.id] = BigInt(account.openingBalance);
@@ -405,59 +411,73 @@ export function getBalances(state, asOfDate) {
       exact[tx.toAccountId] += BigInt(tx.toAmount ?? tx.amount);
     }
   }
-  const balances = Object.create(null);
-  for (const [accountId, balance] of Object.entries(exact)) {
-    if (balance < -BigInt(MAX_MONEY) || balance > BigInt(MAX_MONEY)) fail('账户累计余额超过支持的范围');
-    balances[accountId] = Number(balance);
-  }
-  sumCnyBalances(state, balances);
-  return balances;
-}
-
-function sumCnyBalances(state, balances) {
+  const balances = Object.create(null), cnyBalances = Object.create(null);
   let total = 0n;
   for (const account of state.accounts) {
-    total += BigInt(toCnyCents(balances[account.id], accountCurrency(account), currencyRate(account)));
+    const balance = exact[account.id];
+    if (balance < -BigInt(MAX_MONEY) || balance > BigInt(MAX_MONEY)) fail('账户累计余额超过支持的范围');
+    balances[account.id] = Number(balance);
+    const cents = toCnyCents(balances[account.id], accountCurrency(account), account.cnyRate);
+    cnyBalances[account.id] = cents;
+    total += BigInt(cents);
   }
   if (total < -BigInt(MAX_MONEY) || total > BigInt(MAX_MONEY)) fail('人民币折算总资产超过支持的范围');
-  return Number(total);
+  return { balances, cnyBalances, netWorth: Number(total) };
+}
+
+/** Omit asOfDate for all recorded entries; supply today's date for current balances. */
+export function getBalances(state, asOfDate) {
+  return getBalanceSnapshot(state, asOfDate).balances;
 }
 
 /** Current-rate valuation, separate from the native balances returned by getBalances. */
 export function getCnyBalances(state, asOfDate) {
-  const native = getBalances(state, asOfDate);
-  const result = Object.create(null);
-  for (const account of state.accounts) result[account.id] = toCnyCents(native[account.id], accountCurrency(account), currencyRate(account));
-  return result;
+  return getBalanceSnapshot(state, asOfDate).cnyBalances;
 }
 
 export function getNetWorth(state, asOfDate) {
-  return sumCnyBalances(state, getBalances(state, asOfDate));
+  return getBalanceSnapshot(state, asOfDate).netWorth;
+}
+
+function checkedTransactionAmount(tx, account) {
+  if (!account) fail('交易的账户不存在');
+  const currency = accountCurrency(account);
+  if (currency !== (tx.currency === undefined ? 'CNY' : tx.currency)) fail('交易币种与账户币种不一致');
+  return toCnyCents(tx.amount, currency, tx.cnyRate);
 }
 
 /** This is a source-amount valuation. Income/expense reports must still exclude transfers. */
 export function transactionCnyAmount(tx, state) {
-  const code = currencyInfo(tx.currency === undefined ? 'CNY' : tx.currency).code;
-  if (state) {
-    const account = state.accounts.find(item => item.id === tx.accountId);
-    if (!account) fail('交易的账户不存在');
-    if (accountCurrency(account) !== code) fail('交易币种与账户币种不一致');
-  }
-  return toCnyCents(tx.amount, code, tx.cnyRate);
+  if (!state) return toCnyCents(tx.amount, tx.currency, tx.cnyRate);
+  return checkedTransactionAmount(tx, state.accounts.find(item => item.id === tx.accountId));
 }
 
-function dueDates(sub, today, hour = 23) {
-  if (sub.startDate > today) return [];
-  if (!sub.recurring) return sub.startDate < today || subscriptionDueHour(sub, sub.startDate) <= hour ? [sub.startDate] : [];
-  const [sy, sm] = sub.startDate.split('-').map(Number);
-  const [ty, tm] = today.split('-').map(Number);
-  const months = (ty - sy) * 12 + tm - sm;
-  const dates = [];
-  for (let i = 0; i <= months; i += subscriptionIntervalMonths(sub)) {
-    const due = addMonthsDue(sub.startDate, i, sub.billingDay);
-    if (due < today || due === today && subscriptionDueHour(sub, due) <= hour) dates.push(due);
+/** Build a local account index for one report. Each row still uses its recorded rate. */
+export function createTransactionValuer({ accounts = [] }) {
+  const byId = new Map(accounts.map(account => [account.id, account]));
+  return tx => checkedTransactionAmount(tx, byId.get(tx.accountId));
+}
+
+function monthIndex(value) {
+  return Number(value.slice(0, 4)) * 12 + Number(value.slice(5, 7)) - 1;
+}
+
+/** Paid and skipped months share a key. Scan the schedule for gaps before computing exact dates. */
+export function* pendingDates(sub, processed, through = '2199-12-31', hour = 23) {
+  if (sub.startDate > through) return;
+  if (!sub.recurring) {
+    if (!processed.has(occurrenceKey(sub, sub.startDate))
+      && (sub.startDate < through || subscriptionDueHour(sub, sub.startDate) <= hour)) yield sub.startDate;
+    return;
   }
-  return dates;
+  const first = monthIndex(sub.startDate), last = monthIndex(through);
+  const interval = subscriptionIntervalMonths(sub);
+  for (let month = first; month <= last; month += interval) {
+    const period = `${Math.floor(month / 12)}-${pad(month % 12 + 1)}`;
+    if (processed.has(occurrenceKey(sub, period))) continue;
+    const due = addMonthsDue(sub.startDate, month - first, sub.billingDay);
+    if (due < through || (due === through && subscriptionDueHour(sub, due) <= hour)) yield due;
+  }
 }
 
 /** Catch up scheduled bookings, exactly once per subscription/due month; never initiates bank payments. */
@@ -467,36 +487,52 @@ export function applyRecurring(state, now = new Date()) {
   const { date: today, hour } = subscriptionClock(now, 23);
   const next = clone(state);
   const added = [];
-  const existing = new Set(next.transactions.map(tx => tx.occurrenceKey).filter(Boolean));
-  const transactionIds = new Set(next.transactions.map(tx => tx.id));
-  const accountById = new Map(next.accounts.map(account => [account.id, account]));
   const available = getBalances(next, today);
+  if (!next.subscriptions.length) return { state: next, added };
+  const recordedBySubscription = new Map();
+  const transactionIds = new Set();
+  for (const tx of next.transactions) {
+    transactionIds.add(tx.id);
+    if (!tx.occurrenceKey) continue;
+    if (!recordedBySubscription.has(tx.subscriptionId)) recordedBySubscription.set(tx.subscriptionId, new Set());
+    recordedBySubscription.get(tx.subscriptionId).add(tx.occurrenceKey);
+  }
+  const accountById = new Map(next.accounts.map(account => [account.id, account]));
   for (const sub of next.subscriptions) {
     if (!sub.active) continue;
     const processed = new Set(sub.processedOccurrences);
-    for (const due of dueDates(sub, today, hour)) {
+    const unmarked = recordedBySubscription.get(sub.id);
+    if (unmarked) for (const key of processed) unmarked.delete(key);
+    for (const due of pendingDates(sub, processed, today, hour)) {
       const key = occurrenceKey(sub, due);
-      if (processed.has(key)) continue;
-      if (!existing.has(key)) {
-        if (available[sub.accountId] < sub.amount) continue;
-        const txId = `rec_${sub.id}_${due.slice(0, 7).replace('-', '')}`;
-        if (transactionIds.has(txId)) fail('自动记账交易 ID 冲突，请检查账本数据');
-        const tx = {
-          id: txId, type: 'expense', amount: sub.amount, accountId: sub.accountId,
-          category: '会员订阅', title: (sub.name + (sub.tier ? ' · ' + sub.tier : '')).slice(0, 120), date: due, note: '订阅到期自动记账' + (sub.tier ? ' · 会员档位：' + sub.tier : ''),
-          subscriptionId: sub.id, occurrenceKey: key,
-        };
-        const account = accountById.get(sub.accountId);
-        if (accountCurrency(account) !== 'CNY') {
-          tx.currency = accountCurrency(account);
-          tx.cnyRate = currencyRate(account);
-        }
-        next.transactions.push(tx);
-        added.push(tx);
-        existing.add(key);
-        transactionIds.add(txId);
-        available[sub.accountId] -= sub.amount;
+      if (unmarked?.delete(key)) {
+        processed.add(key);
+        continue;
       }
+      // Funds only decrease in this pass. Continue only to repair missing paid markers.
+      if (available[sub.accountId] < sub.amount) {
+        if (!unmarked?.size) break;
+        continue;
+      }
+      if (next.transactions.length >= MAX_TRANSACTIONS) fail(`自动记账后交易不能超过${MAX_TRANSACTIONS}项`);
+      const txId = `rec_${sub.id}_${due.slice(0, 7).replace('-', '')}`;
+      if (transactionIds.has(txId)) fail('自动记账交易 ID 冲突，请检查账本数据');
+      const tx = {
+        id: txId, type: 'expense', amount: sub.amount, accountId: sub.accountId,
+        category: '会员订阅', date: due, subscriptionId: sub.id, occurrenceKey: key,
+        title: (sub.name + (sub.tier ? ' · ' + sub.tier : '')).slice(0, 120),
+        note: '订阅到期自动记账' + (sub.tier ? ' · 会员档位：' + sub.tier : ''),
+      };
+      const account = accountById.get(sub.accountId);
+      const currency = accountCurrency(account);
+      if (currency !== 'CNY') {
+        tx.currency = currency;
+        tx.cnyRate = currencyRate(account);
+      }
+      next.transactions.push(tx);
+      added.push(tx);
+      transactionIds.add(txId);
+      available[sub.accountId] -= sub.amount;
       processed.add(key);
     }
     sub.processedOccurrences = [...processed].sort();
@@ -517,7 +553,7 @@ export function setSubscriptionActive(state, subscriptionId, active, now = new D
   if (sub.active === active) return next;
   if (active) {
     const processed = new Set(sub.processedOccurrences);
-    for (const due of dueDates(sub, today, hour)) {
+    for (const due of pendingDates(sub, processed, today, hour)) {
       if (due < today || subscriptionDueHour(sub, due) < hour) processed.add(occurrenceKey(sub, due));
     }
     sub.processedOccurrences = [...processed].sort();
@@ -537,12 +573,11 @@ export function replaceRecord(records, id, record) {
 export function prepareSubscriptionEdit(previous, sub, transactions, now = new Date()) {
   if (sub.intervalMonths === 1 || !sub.recurring) delete sub.intervalMonths;
   if (!previous) return sub;
-  const changed = subscriptionIntervalMonths(previous) !== subscriptionIntervalMonths(sub);
   sub.processedOccurrences = [...new Set([...previous.processedOccurrences, ...sub.processedOccurrences])];
-  if (changed) {
+  if (subscriptionCycleChanged(previous, sub)) {
     const { date: today } = subscriptionClock(now);
     const processed = new Set(sub.processedOccurrences);
-    for (const due of dueDates(sub, today)) {
+    for (const due of pendingDates(sub, processed, today)) {
       if (due < today) processed.add(occurrenceKey(sub, due));
     }
     sub.processedOccurrences = [...processed].sort();
@@ -554,15 +589,7 @@ export function prepareSubscriptionEdit(previous, sub, transactions, now = new D
 export function nextSubscriptionDue(sub, now = new Date()) {
   subscriptionClock(now);
   if (!sub.active) return null;
-  const processed = new Set(sub.processedOccurrences);
-  if (!sub.recurring) return processed.has(occurrenceKey(sub, sub.startDate)) ? null : sub.startDate;
-  const [sy, sm] = sub.startDate.split('-').map(Number);
-  const lastSupportedMonth = (2199 - sy) * 12 + 12 - sm;
-  for (let i = 0; i <= lastSupportedMonth; i += subscriptionIntervalMonths(sub)) {
-    const due = addMonthsDue(sub.startDate, i, sub.billingDay);
-    if (!processed.has(occurrenceKey(sub, due))) return due;
-  }
-  return null;
+  return pendingDates(sub, new Set(sub.processedOccurrences)).next().value ?? null;
 }
 
 /** Membership expiry is a reminder only; it does not stop or reschedule ledger bookings. */

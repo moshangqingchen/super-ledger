@@ -62,8 +62,8 @@ public final class SubscriptionRadarView extends View {
         paint.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));paint.setTextAlign(Paint.Align.CENTER);
         for(int days:new int[]{7,15,30}){
             float radius=inner+(outer-inner)*days/30f;
-            paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(dp(1));paint.setColor(0xFFDACFF0);canvas.drawCircle(centerX,centerY,radius,paint);
-            paint.setStyle(Paint.Style.FILL);paint.setColor(0xFFF2ECFC);canvas.drawRoundRect(centerX-dp(21),centerY-radius-dp(9),centerX+dp(21),centerY-radius+dp(8),dp(8),dp(8),paint);
+            paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(dp(1));paint.setColor(0xFFC5BDF4);canvas.drawCircle(centerX,centerY,radius,paint);
+            paint.setStyle(Paint.Style.FILL);paint.setColor(MobileStyle.GLASS);canvas.drawRoundRect(centerX-dp(21),centerY-radius-dp(9),centerX+dp(21),centerY-radius+dp(8),dp(8),dp(8),paint);
             paint.setColor(MobileStyle.ACCENT);paint.setTextSize(dp(10));canvas.drawText(days+" 天",centerX,centerY-radius+dp(3),paint);
         }
         for(int i=0;i<stars.size();i++){
@@ -78,7 +78,7 @@ public final class SubscriptionRadarView extends View {
             }
             paint.setColor(star.active?MobileStyle.ACCENT:MobileStyle.MUTED);canvas.drawCircle(x+dp(11),y+dp(11),dp(3),paint);
         }
-        paint.setShader(new RadialGradient(centerX,centerY,dp(28),0xFFB99AE6,MobileStyle.ACCENT,Shader.TileMode.CLAMP));canvas.drawCircle(centerX,centerY,dp(27),paint);paint.setShader(null);
+        paint.setShader(new RadialGradient(centerX,centerY,dp(28),0xFF8A78EF,MobileStyle.ACCENT,Shader.TileMode.CLAMP));canvas.drawCircle(centerX,centerY,dp(27),paint);paint.setShader(null);
         paint.setColor(Color.WHITE);paint.setTextSize(dp(17));canvas.drawText(String.valueOf(inRange),centerX,centerY-dp(1),paint);
         paint.setTextSize(dp(9));canvas.drawText("30 天内",centerX,centerY+dp(13),paint);
         if(stars.isEmpty()){paint.setColor(MobileStyle.MUTED);paint.setTextSize(dp(11));canvas.drawText("暂无 30 天内的日期",centerX,getHeight()-dp(11),paint);}

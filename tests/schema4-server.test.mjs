@@ -65,6 +65,22 @@ for (const preparedInRenderer of [false, true]) {
   });
 }
 
+test('direct PUT enabling monthly renewals on a one-time purchase skips intervening months', async t => {
+  const initialState = initial(1);
+  Object.assign(initialState.subscriptions[0], { recurring: false, expiresOn: '2024-06-30' });
+  const app = await fixture(t, initialState, '2024-06-30T08:00:00Z');
+  const state = await app.read();
+  assert.deepEqual(state.transactions.map(tx => tx.date), ['2024-01-31']);
+  state.subscriptions[0].recurring = true;
+  const response = await app.write(state);
+  assert.equal(response.status, 200, await response.clone().text());
+  const saved = await response.json();
+  assert.deepEqual(saved.transactions.map(tx => tx.date), ['2024-01-31', '2024-06-30']);
+  assert.equal(saved.subscriptions[0].expiresOn, '2024-07-30');
+  assert.deepEqual(saved.subscriptions[0].expiryRenewal.renewedOccurrences, ['annual:2024-06']);
+  assert.deepEqual(await app.read(), saved);
+});
+
 test('monthly to annual direct PUT keeps off-grid markers and does not rescale prior expiry extensions', async t => {
   const app = await fixture(t, applyRecurring(initial(1), '2024-04-30').state, '2024-05-15T04:00:00Z');
   const state = await app.read(), previous = structuredClone(state.subscriptions[0]);

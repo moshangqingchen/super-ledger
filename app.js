@@ -1,3 +1,4 @@
+import { recentWeek, shiftMonth, billMatcher, findEntries, expenseComparison, expensePlot } from './assets/workspace.mjs';
 import { createMobileSyncUI, mobileSyncSettingsCard } from './mobile-sync-ui.js';
 import { createUpdateUI } from './update-ui.js';
 import { createIconSelects } from './icon-select.js';
@@ -5,15 +6,14 @@ import { renderAccountLibrary, accountCardArtKey } from './account-cards.js';
 import { renderSubscriptionChart } from './subscription-chart.js';
 import { sortedLedgerRows, monthlySeries, monthComparison, groupTransactionsByDay, categorySummary, dailySeries, dailyBudget, budgetPace, frequentExpenses, accountBalanceShares, transactionQuickCategories, transactionQuickAccounts } from './assets/ledger-insights.mjs';
 import { adjustedGoalSaved, captureDeletion, restoreDeletion } from './assets/ledger-actions.mjs';
-import { expenseCategories, incomeCategories } from './assets/ledger-categories.mjs';
+import { incomeCategories } from './assets/ledger-categories.mjs';
 import { categoryOptions, budgetCategories, goalDeadlinePlan, removeCustomCategory } from './assets/ledger-planning.mjs';
-import { subscriptionPeriodLabel } from './subscription-overview.mjs';
-import { subscriptionMonthlyCnyAmount, subscriptionAnnualCnyAmount, prepareSubscriptionEdit } from './engine.mjs';
-import { getBalances, getCnyBalances, getNetWorth, transactionCnyAmount, moneyToCents, localDate, beijingDateTime, subscriptionDueHour, nextSubscriptionDue, setSubscriptionActive, replaceRecord, addMonthsDue, resetSubscriptionExpiry, upgradeSchemaVersion, validateState, subscriptionAccountTypes, subscriptionExpiryStatus } from './engine.mjs';
+import { bookingPlan, subscriptionPeriodLabel } from './subscription-overview.mjs';
+import { subscriptionMonthlyCnyAmount, subscriptionAnnualCnyAmount, prepareSubscriptionEdit, createTransactionValuer, getBalances, getCnyBalances, getBalanceSnapshot, transactionCnyAmount, moneyToCents, beijingDateTime, subscriptionDueHour, nextSubscriptionDue, setSubscriptionActive, replaceRecord, addMonthsDue, resetSubscriptionExpiry, upgradeSchemaVersion, validateState, subscriptionAccountTypes, subscriptionExpiryStatus } from './engine.mjs';
 import { subscriptionCatalog } from './subscription-catalog.mjs';
 import { accountPresets, accountPreset, accountLabel, appleBalanceRegions, appleBalanceRegion, isAppleBalance } from './account-presets.mjs';
 import { bankCatalog, bankById } from './bank-catalog.mjs';
-import { currencyCatalog, currencyInfo, accountCurrency, currencyRate, parseMoney, amountInput, formatMoney, toCnyCents, normalizeRate } from './currencies.mjs';
+import { currencyCatalog, currencyInfo, accountCurrency, currencyRate, parseMoney, amountInput, formatMoney, normalizeRate } from './currencies.mjs';
 const desktop = window.ledgerDesktop;
 let desktopInfo = null;
 let updateStatus = null;
@@ -25,6 +25,7 @@ let iconSelects;
 const $ = (s, root = document) => root.querySelector(s);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const icons = {
+  eyeOff:'<path d="m3 3 18 18M9 5.4a11 11 0 0 1 3-.4c6 0 10 7 10 7a24 24 0 0 1-3 4M6 6.5A22 22 0 0 0 2 12s4 7 10 7c2 0 3.4-.5 4.7-1.3M10 10a3 3 0 0 0 4 4"/>',
   mail:'<rect x="3" y="5" width="18" height="14" rx="3"/><path d="m3 7 9 6 9-6"/>',
   user:'<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/>',
   globe:'<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>',
@@ -51,35 +52,55 @@ const icons = {
 };
 const icon = (name, size = 18) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name] || icons.wallet}</svg>`;
 const categoryIcons = {'餐饮美食':'food','购物消费':'bag','交通出行':'car','居住生活':'home','会员订阅':'repeat','娱乐休闲':'play','学习成长':'book','医疗健康':'heart','人情往来':'heart','工资薪资':'work','副业收入':'spark','投资收益':'chart','红包礼金':'heart','账户转账':'repeat'};
-const navItems = [['overview','grid','财务总览'],['transactions','ledger','收支账单'],['accounts','wallet','我的资产'],['subscriptions','repeat','订阅管理'],['insights','chart','收支洞察'],['goals','goal','心愿储蓄']];
-let state, page = 'overview', month = beijingDateTime().date.slice(0,7), filter = 'all', query = '', accountFilter = '', hidden = false, menuOpen = false, busy = false, toastTimer, modalFocus;
+const navItems = [
+ ['overview','grid','财务总览','总览'], ['transactions','ledger','收支账单','账单'], ['accounts','wallet','我的资产','资产'],
+ ['subscriptions','repeat','订阅管理','订阅'], ['insights','chart','收支洞察','洞察'], ['goals','goal','心愿储蓄','心愿'],
+ ['settings','settings','账本设置','设置'],
+];
+let cumulative = false;
+let state, page = 'overview', month = beijingDateTime().date.slice(0,7), filter = 'all', query = '', accountFilter = '', hidden = false, busy = false, toastTimer, modalFocus;
 let categoryFilter = '', dateFilter = '', searchScope = 'all';
 let rateStatus = null, ratesError = '', ratesStatusPromise = null, ratesRefreshPromise = null, ratesRefreshing = false, ratesPollTimer, ratesDeferredRender = false;
+let disconnected = false, readSequence = 0, deferredLedger = null;
 let automaticBookingError = '', ledgerHealthUnavailable = false, ledgerHealthRequest = 0;
 const manualRateDrafts = new WeakMap();
 let accountView = 'banks';
 const expandedBanks = new Set();
 let dealBank = '';
-let subscriptionFilter = 'all', subscriptionQuery = '', subscriptionView = 'detailed', renderedDay = beijingDateTime().date, renderedHour = beijingDateTime().hour;
+let subscriptionFilter = 'all', subscriptionQuery = '', subscriptionView = 'compact', renderedDay = beijingDateTime().date, renderedHour = beijingDateTime().hour;
 const uid = prefix => `${prefix}_${crypto.randomUUID().replaceAll('-','').slice(0,16)}`;
 const amount = (cents, digits = 2) => ((cents === 0 ? 0 : cents) / 100).toLocaleString('en-US',{minimumFractionDigits:digits,maximumFractionDigits:2});
 const yuan = cents => `¥ ${amount(cents)}`;
 const today = () => beijingDateTime().date;
 const accountName = id => accountLabel(state.accounts.find(a=>a.id===id));
 const accountById = id => state.accounts.find(a=>a.id===id);
-const accountMoney = (units,id) => formatMoney(units,accountCurrency(accountById(id)));
 const subscriptionMoney = s => formatMoney(s.amount,s.currency||accountCurrency(accountById(s.accountId)));
 const hasForeign = () => state.accounts.some(a=>accountCurrency(a)!=='CNY');
-const totals = rows => rows.reduce((a,t)=>{if(t.type==='income') a.income+=transactionCnyAmount(t,state); if(t.type==='expense')a.expense+=transactionCnyAmount(t,state);return a},{income:0,expense:0});
+const totals = rows => {
+ const value = createTransactionValuer(state);
+ const result = { income: 0, expense: 0 };
+ for (const tx of rows) if (tx.type !== 'transfer') result[tx.type] += value(tx);
+ return result;
+};
 const monthRows = () => state.transactions.filter(t=>t.date.startsWith(month));
-const monthly = () => totals(monthRows());
-const balances = () => getBalances(state,today());
-const netWorth = () => getNetWorth(state,today());
+// Server snapshots are replaced on every write. All transfer picker options
+// can share the same balance scan until the snapshot or Beijing date changes.
+const balanceCache = new WeakMap();
+function balances() {
+ const date = today();
+ let cached = balanceCache.get(state);
+ if (cached?.date !== date) {
+  cached = {date, values:getBalances(state,date)};
+  balanceCache.set(state, cached);
+ }
+ return cached.values;
+}
+
 const recurringTotal = () => state.subscriptions.filter(s=>s.active&&s.recurring).reduce((a,s)=>a+subscriptionMonthlyCnyAmount(s,accountById(s.accountId)),0);
 const recurringAnnualTotal = () => state.subscriptions.filter(s=>s.active&&s.recurring).reduce((a,s)=>a+subscriptionAnnualCnyAmount(s,accountById(s.accountId)),0);
 const recurringConversionNote = () => state.subscriptions.some(s=>s.active&&s.recurring&&(s.intervalMonths||1)>1)?' · 含按月折算':'';
 const periodLabel = () => month===today().slice(0,7)?'本月':`${Number(month.slice(5))} 月`;
-const monthLabel = () => `${month.slice(0,4)} 年 ${Number(month.slice(5))} 月`;
+const monthLabel = (value = month) => `${value.slice(0,4)} 年 ${Number(value.slice(5))} 月`;
 const dateLabel = d => d ? `${Number(d.slice(5,7))} 月 ${Number(d.slice(8))} 日` : '已完成';
 const sortedRows = rows => sortedLedgerRows(rows, state.transactions);
 function toast(message, action) {
@@ -103,18 +124,56 @@ function toast(message, action) {
     el.querySelector('button')?.remove();
   }, action ? 6000 : 3500);
 }
-async function api(path,options={}){const res=await fetch(path,{...options,headers:{'Content-Type':'application/json',...options.headers}});const value=await res.json();if(!res.ok){const e=new Error(value.error||'操作失败');e.status=res.status;throw e}return value}
+async function api(path, options={}) {
+ const headers = { 'Content-Type':'application/json', ...options.headers };
+ const writing = options.method && options.method !== 'GET';
+ const savesLedger = writing && ['/api/state','/api/reset','/api/import'].includes(path);
+ const signal = options.signal ?? AbortSignal.timeout(writing ? 30000 : 8000);
+ let response, value;
+ try {
+  response = await fetch(path,{ ...options, headers, signal });
+  value = await response.json();
+ } catch (error) {
+  if (error.name === 'AbortError') throw error;
+  if (savesLedger) {
+   disconnected = true;
+   ++readSequence;
+   updateLedgerHealthNotice();
+  }
+  throw new Error(savesLedger ? '未收到保存结果。请恢复本机连接后核对账单，避免重复记账。' : '无法连接本机账本，请检查连接。');
+ }
+ if (savesLedger) {
+  // A pending read started before this write can no longer describe the current ledger.
+  ++readSequence;
+  disconnected = false;
+  updateLedgerHealthNotice();
+ }
+ if (!response.ok) throw Object.assign(new Error(value.error || '操作失败'), {status:response.status});
+ return value;
+}
+function connectionLabel() {
+ return disconnected || ledgerHealthUnavailable
+  ? `<button data-action="retry">${icon('repeat',15)} 重新连接本机</button>`
+  : `${icon('shield',15)} 账本仅保存在本机`;
+}
+
 function ledgerHealthNotice(){
+ if(disconnected) return `<div class="ledger-warning" role="status"><div><strong>本机账本连接中断</strong><p>当前显示上次读取的账本。连接恢复后将自动刷新。</p></div><button data-action="retry">重新连接</button></div>`;
  if(!automaticBookingError&&!ledgerHealthUnavailable)return '';
  const title=automaticBookingError?'自动记账暂未完成':'暂时无法检查自动记账状态';
  const detail=automaticBookingError?`现有账本已保留，可检查或暂停订阅后继续。${ledgerHealthUnavailable?'以下为上次检查结果：':''}${automaticBookingError}`:'已显示的账本和当前填写内容会保留，连接恢复后会自动重试。';
  return `<div class="ledger-warning" role="status" aria-live="polite" aria-atomic="true"><div><strong>${title}</strong><p>${esc(detail)}</p></div><button type="button" data-page="subscriptions">查看订阅 ${icon('right',14)}</button></div>`;
 }
 function updateLedgerHealthNotice(){
- const notice=$('#ledger-health-notice'),status=JSON.stringify([automaticBookingError,ledgerHealthUnavailable]);
+ const notice=$('#ledger-health-notice'),status=JSON.stringify([automaticBookingError,ledgerHealthUnavailable,disconnected]);
  // Update this small region independently: health can change without a new
  // ledger revision, and an open editor must retain its draft and focus.
- if(notice&&notice.dataset.healthStatus!==status){notice.innerHTML=ledgerHealthNotice();notice.dataset.healthStatus=status}
+ if(notice&&notice.dataset.healthStatus!==status){
+  notice.innerHTML=ledgerHealthNotice();
+  notice.dataset.healthStatus=status;
+  const label = $('.local-status');
+  if (label) label.innerHTML = connectionLabel();
+ }
 }
 async function loadLedgerHealth(){
  const request=++ledgerHealthRequest;
@@ -149,14 +208,6 @@ function updateRatesUI(){
  updateAppleBalanceFields();
  updateSubscriptionPayment();
 }
-async function syncRatesLedger(){
- try{
-  const next=await api('/api/state');
-  if(busy||state&&next.revision<=state.revision)return;
-  state=next;
-  if($('.modal'))ratesDeferredRender=true;else render();
- }finally{void loadLedgerHealth()}
-}
 function scheduleRatesPoll(){
  clearTimeout(ratesPollTimer);
  if(rateStatus?.refreshing)ratesPollTimer=setTimeout(()=>{void loadRateStatus({sync:true})},1500);
@@ -165,7 +216,7 @@ async function loadRateStatus({sync=false}={}){
  if(ratesRefreshPromise)return ratesRefreshPromise;
  if(ratesStatusPromise)return ratesStatusPromise;
  ratesStatusPromise=(async()=>{
-  try{const previous=rateStatus?.lastSuccessAt;rateStatus=await api('/api/rates');ratesError='';if(sync||previous!==rateStatus.lastSuccessAt)await syncRatesLedger()}
+  try{const previous=rateStatus?.lastSuccessAt;rateStatus=await api('/api/rates');ratesError='';if(sync||(previous!==undefined&&previous!==rateStatus.lastSuccessAt))await refresh()}
   catch(error){ratesError=error.message}
   finally{ratesStatusPromise=null;updateRatesUI();scheduleRatesPoll()}
   return rateStatus;
@@ -178,7 +229,7 @@ async function refreshRates({announce=false}={}){
  if(busy)return rateStatus;
  ratesRefreshing=true;ratesError='';updateRatesUI();
  ratesRefreshPromise=(async()=>{
-  try{if(ratesStatusPromise)await ratesStatusPromise;rateStatus=await api('/api/rates/refresh',{method:'POST',body:'{}'});ratesError='';await syncRatesLedger();if(announce)toast(rateStatus.enabled===false?'自动更新暂不可用，可为账户选择手动汇率':rateErrors().length?'部分汇率未更新，已保留可用汇率':rateStatus.refreshing?'正在更新汇率':'汇率已更新，历史账单保持不变')}
+  try{if(ratesStatusPromise)await ratesStatusPromise;rateStatus=await api('/api/rates/refresh',{method:'POST',body:'{}'});ratesError='';await refresh();if(announce)toast(rateStatus.enabled===false?'自动更新暂不可用，可为账户选择手动汇率':rateErrors().length?'部分汇率未更新，已保留可用汇率':rateStatus.refreshing?'正在更新汇率':'汇率已更新，历史账单保持不变')}
   catch(error){ratesError=error.message;if(announce)toast('暂时无法更新汇率，已保存的汇率继续可用')}
   finally{ratesRefreshing=false;ratesRefreshPromise=null;updateRatesUI();scheduleRatesPoll()}
   return rateStatus;
@@ -192,59 +243,138 @@ async function ensureAccountRate(form){
  if(!form.isConnected||form.elements.currency.value!==code||form.elements.rateMode.value!=='auto')return;
  if(!cachedRate(code)&&rateStatus?.enabled!==false&&!rateIsRefreshing())await refreshRates();
 }
-async function commit(next,message='已保存到本机',importing=false){upgradeSchemaVersion(next);commit.lastError='';if(busy){commit.lastError='正在保存其他修改';return false;}busy=true;const buttons=[...document.querySelectorAll('.modal button[type="submit"]')];buttons.forEach(b=>b.disabled=true);try{state=await api(importing?'/api/import':'/api/state',{method:importing?'POST':'PUT',body:JSON.stringify({state:next,expectedRevision:state.revision})});if(importing){clearTransactionFilters()}busy=false;closeModal();render();toast(message);return true}catch(e){commit.lastError=e.status===409?'账本已更新，请检查后重试':e.message;if(e.status===409){state=await api('/api/state');busy=false;if($('.modal')){ratesDeferredRender=true;formError('汇率或账本已更新，填写已保留，请检查后再次保存');void loadRateStatus()}else{render();toast('账本已更新，请检查后再次保存')}}else formError(e.message);return false}finally{busy=false;buttons.forEach(b=>b.disabled=false);updateAccountCurrency();void loadLedgerHealth()}}
+async function commit(next, message='已保存到本机', importing=false) {
+ upgradeSchemaVersion(next);
+ commit.lastError = '';
+ if (busy) {
+  commit.lastError = '正在保存其他修改';
+  return false;
+ }
+ busy = true;
+ const buttons = [...document.querySelectorAll('.modal button[type="submit"]')];
+ buttons.forEach(button => button.disabled=true);
+ try {
+  state = await api(importing ? '/api/import' : '/api/state', {
+    method: importing ? 'POST' : 'PUT',
+    body: JSON.stringify({ state:next, expectedRevision:state.revision }),
+  });
+  if (importing) clearTransactionFilters();
+  busy = false;
+  // The new state already includes pending rate changes. Render only once.
+  ratesDeferredRender = false;
+  closeModal();
+  render({keepBillPage:!importing});
+  toast(message);
+  return true;
+ } catch (error) {
+  commit.lastError = error.message;
+  if (error.status!==409) {
+   formError(commit.lastError);
+   return false;
+  }
+  commit.lastError = '账本已更新，请检查后重试';
+  try {
+   state = await api('/api/state');
+  } catch (reloadError) {
+   commit.lastError = reloadError.message;
+   formError(commit.lastError);
+   return false;
+  }
+  busy = false;
+  if ($('.modal')) {
+   ratesDeferredRender = true;
+   formError('汇率或账本已更新，填写已保留，请检查后再次保存');
+   void loadRateStatus();
+  } else {
+   render();
+   toast(commit.lastError);
+  }
+  return false;
+ } finally {
+  busy = false;
+  buttons.forEach(button => button.disabled=false);
+  updateAccountCurrency();
+  void loadLedgerHealth();
+ }
+}
 function formError(message){const el=$('.form-error');if(el)el.textContent=message;else toast(message)}
-function monthControl(){return `<div class="month-picker"><button data-action="month-prev" aria-label="上个月">${icon('left',13)}</button><span>${monthLabel()}</span><button data-action="month-next" aria-label="下个月">${icon('right',13)}</button></div>`}
-function shell(content){
- const current=navItems.find(n=>n[0]===page)?.[2]||'账本设置';
+function monthControl(value = month) {
+ const isCurrent = value === today().slice(0,7);
+ return `<div class="month-picker" data-month="${value}">
+    <button data-action="month-prev" aria-label="上个月" ${value === '1900-01' ? 'disabled' : ''}>${icon('left',15)}</button>
+    <button class="month-current" data-action="month-today" title="回到本月" aria-label="${monthLabel(value)}，回到本月">${monthLabel(value)}${isCurrent?'':'<i></i>'}</button>
+    <button data-action="month-next" aria-label="下个月" ${value === '2199-12' ? 'disabled' : ''}>${icon('right',15)}</button>
+  </div>`;
+}
+function shell(content) {
+ const navigation = navItems.map(([id,glyph,label,short]) => `<button data-page="${id}" data-short="${short}" aria-label="${label}" class="${page===id?'active':''}" ${page===id?'aria-current="page"':''}>${icon(glyph,20)}<span>${label}</span></button>`).join('');
  return `${desktop?'<div class="native-titlebar"><span>超级账本</span><small>MONEY LAB</small></div>':''}
  <aside class="studio-sidebar">
-  <a class="studio-brand" href="#overview" aria-label="超级账本首页"><span class="studio-brand-mark"><img src="/assets/app-icon.png" alt="" width="44" height="44"></span><span><b>超级账本<span>✦</span></b><small>MONEY LAB</small></span></a>
-  <div class="studio-nav-label">我的空间</div>
-  <nav class="studio-navigation" aria-label="主导航">${[...navItems,['settings','settings','账本设置']].map(([id,i,label])=>`<button data-page="${id}" class="${page===id?'active':''}" ${page===id?'aria-current="page"':''}>${icon(i,19)}<span>${label}</span>${page===id?'<i></i>':''}</button>`).join('')}</nav>
-  <div class="studio-sidebar-bottom"><span>${icon('shield',20)}</span><strong>账本由你保管</strong><p>本地保存，扫码同步</p><small>LOCAL & YOURS</small></div>
+  <a class="studio-brand" href="#overview" aria-label="超级账本首页"><img src="/assets/app-icon.png" alt="" width="44" height="44"><span><b>超级账本</b><small>MONEY LAB</small></span></a>
+  <nav class="studio-navigation" aria-label="主导航">${navigation}</nav>
+  <div class="sidebar-tools">
+    <button class="link-phone" data-action="mobile-sync">
+      <span>${icon('phone',21)}</span><b>手机同步</b>${icon('right',15)}<small>扫码连接安卓设备</small>
+    </button>
+    <span class="local-status" role="status">${connectionLabel()}</span>
+  </div>
  </aside>
- <header class="studio-topbar"><div class="studio-location"><small>我的账本</small><span>/</span><b>${current}</b></div><div class="studio-topbar-actions"><span class="local-status"><i class="live-dot"></i>已保存到本机</span><button type="button" class="btn btn-soft btn-sm mobile-sync-topbar" data-action="mobile-sync">${icon('phone',17)} 手机同步</button><button class="icon-btn" data-action="calendar" aria-label="订阅日历" title="订阅日历">${icon('calendar',19)}</button><button class="avatar" data-page="settings" aria-label="个人设置">ME</button></div></header>
- <main class="main studio-main ${hidden?'privacy':''}"><div id="ledger-health-notice" data-health-status="${esc(JSON.stringify([automaticBookingError,ledgerHealthUnavailable]))}">${ledgerHealthNotice()}</div>${content}<footer class="bottom-note"><span>一点记录，一点自由。</span><b>MONEY LAB</b></footer></main>`;
+ <main class="main studio-main ${hidden?'privacy':''}"><div id="ledger-health-notice" data-health-status="${esc(JSON.stringify([automaticBookingError,ledgerHealthUnavailable,disconnected]))}">${ledgerHealthNotice()}</div>${content}</main>`;
 }
 
-function heading(title,subtitle,kicker='',actions=''){
- return `<div class="page-heading"><div><p class="page-eyebrow">${icon(navItems.find(n=>n[0]===page)?.[1]||'settings',14)} ${page==='settings'?'按你的习惯':'我的财务空间'}</p><h1>${title}</h1><p>${subtitle}</p></div><div class="heading-actions">${actions}</div></div>`;
+function privacyButton() {
+ return `<button class="icon-btn privacy-toggle" data-action="privacy" aria-label="${hidden?'显示':'隐藏'}金额" title="${hidden?'显示':'隐藏'}金额">${icon(hidden?'eyeOff':'eye',19)}</button>`;
+}
+function heading(title, actions = '') {
+ return `<header class="page-heading">
+   <div class="title-row"><h1>${title}</h1>${['overview','transactions','insights'].includes(page)?monthControl():''}</div>
+   <div class="heading-actions">
+     <button class="quick-find" data-action="quick-find" aria-label="搜索账本和功能" title="搜索账本和功能 (Ctrl + K)">${icon('search',17)}<span>搜索账本</span><kbd>Ctrl K</kbd></button>
+     <button class="icon-btn phone-compact" data-action="mobile-sync" aria-label="手机同步" title="手机同步">${icon('phone',18)}</button>
+     ${page==='overview' ? `<button class="icon-btn" data-action="calendar" aria-label="订阅日历" title="订阅日历">${icon('calendar',19)}</button>` : privacyButton()}
+     ${actions}
+   </div>
+ </header>`;
 }
 
 function demoBanner(){return state.demo?`<div class="demo-banner"><span>${icon('info',12)} 你正在探索示例账本，所有金额均为演示数据。</span><button data-action="start-empty">开始我的账本 ${icon('right',11)}</button></div>`:(!state.accounts.length?`<div class="demo-banner"><span>${icon('wallet',12)} 账本已准备好，从添加你的第一个账户开始。</span><button data-action="add-account">添加账户 ${icon('plus',11)}</button></div>`:'')}
-function addButton(){return `<button class="btn btn-primary" data-action="add-transaction">${icon('plus',16)} 记一笔</button>`}
+function addButton(){return `<button class="btn btn-primary" data-action="add-transaction" title="快捷键 N" aria-keyshortcuts="N">${icon('plus',16)} 记一笔</button>`}
 function statComparison(current, previous, isExpense = false) {
+ if (hidden) return '';
  const comparison = monthComparison(current, previous);
  if (comparison.percent === null) return '<span class="stat-comparison">上月无记录</span>';
  const improved = isExpense ? comparison.direction === 'down' : comparison.direction === 'up';
- const tone = comparison.direction === 'flat' || hidden ? '' : improved ? 'is-improved' : 'is-increased';
+ const tone = comparison.direction === 'flat' ? '' : improved ? 'is-improved' : 'is-increased';
  const label = comparison.direction === 'flat' ? '与上月持平' : `较上月 ${comparison.percent > 0 ? '+' : ''}${comparison.percent.toFixed(1)}%`;
- return `<span class="stat-comparison ${tone}"><span class="money">${hidden ? '••••' : esc(label)}</span></span>`;
+ return `<span class="stat-comparison ${tone}"><span class="money">${esc(label)}</span></span>`;
 }
 function statCards() {
  const [previous, current] = monthlySeries(state, month, 2);
  const cards = [
-  ['income', '收入', 'down', '', 'MONEY IN'],
-  ['expense', '支出', 'up', 'orange', 'MONEY OUT'],
-  ['balance', '结余', 'wallet', 'purple', 'LEFT TO LIVE'],
+  ['income', '收入', 'down', ''],
+  ['expense', '支出', 'up', 'orange'],
+  ['balance', '结余', 'wallet', 'purple'],
  ];
- return `<div class="summary-grid">${cards.map(([key, label, glyph, tone, note]) => `
+ const wide = cards.some(([key]) => yuan(current[key]).length > 13);
+ return `<div class="summary-grid"${wide?' data-wide':''}>${cards.map(([key, label, glyph, tone]) => `
   <div class="summary-card"><span class="stat-icon ${tone}">${icon(glyph, 19)}</span>
-   <div><small>${periodLabel()}${label}</small><b class="money">${yuan(current[key])}</b>
+   <div><small>${periodLabel()}${label}</small><b class="money">${insightMoney(current[key])}</b>
     ${statComparison(current[key], previous[key], key === 'expense')}</div>
-   <span class="stat-note">${note}</span>
   </div>`).join('')}</div>`;
 }
+function goalPercent(goal) {
+  if (!goal) return 0;
+  return goal.saved >= goal.target ? 100 : Math.min(99, Math.round(goal.saved / goal.target * 100));
+}
 function goalCard(g) {
-  const pct = g ? Math.min(100,Math.round(g.saved/g.target*100)) : 0;
+  const pct = goalPercent(g);
   const achieved = g && g.saved >= g.target;
   const plan = goalDeadlinePlan(g, today());
-  return `<div class="goal-card"><div class="wish-art" aria-hidden="true"><span>${icon('spark',48)}</span><i>${icon('goal',30)}</i><em>MAKE IT HAPPEN</em></div><div class="goal-body"><div class="goal-title-row"><h3>${g?esc(g.name):'下一件想实现的小事'}</h3><button data-action="${g?'edit-goal':'add-goal'}" ${g?'data-id="'+esc(g.id)+'"':''} aria-label="${g?'编辑储蓄心愿':'创建储蓄目标'}">${icon(g?'arrow':'plus',17)}</button></div>${g?`
-    <div class="goal-numbers"><span><b class="money">${yuan(g.saved)}</b> / <span class="money">${yuan(g.target)}</span></span><span class="money">${pct}%</span></div>
-    <div class="progress" role="progressbar" aria-label="储蓄进度" ${hidden?'':`aria-valuenow="${pct}"`} aria-valuemin="0" aria-valuemax="100"><span style="width:${pct}%"></span></div>
+  return `<div class="goal-card"><div class="wish-art" aria-hidden="true"></div><div class="goal-body"><div class="goal-title-row"><h3>${g?esc(g.name):'下一件想实现的小事'}</h3><button data-action="${g?'edit-goal':'add-goal'}" ${g?'data-id="'+esc(g.id)+'"':''} aria-label="${g?'编辑储蓄心愿':'创建储蓄目标'}">${icon(g?'arrow':'plus',17)}</button></div>${g?`
+    <div class="goal-numbers"><span><b class="money">${insightMoney(g.saved)}</b> / <span class="money">${insightMoney(g.target)}</span></span><span class="money">${hidden?'••••':pct+'%'}</span></div>
+    <div class="progress" role="progressbar" aria-label="储蓄进度" ${hidden?'':`aria-valuenow="${pct}"`} aria-valuemin="0" aria-valuemax="100"><span style="width:${hidden?0:pct}%"></span></div>
     ${plan?`<p class="small">目标日期 ${esc(g.deadline)} · ${plan.days<0?(plan.overdue?'已过目标日期':'目标日期已过'):plan.days===0?'今天到期':`剩余 ${plan.days} 天`}${plan.monthly!==null?`<br>建议每月存入 <b class="money">${insightMoney(plan.monthly)}</b>`:''}</p>`:''}
-    <div class="goal-progress-actions"><span class="${achieved?'goal-achieved':'muted'}">${achieved?'已达成':`还差 <b class="money">${yuan(Math.max(0,g.target-g.saved))}</b>`}</span><button class="btn btn-soft btn-sm" data-action="goal-deposit" data-id="${esc(g.id)}">${icon('plus',13)} 存入一笔</button></div>`:'<p class="small muted">旅行、新设备，或任何让你开心的事。</p>'}</div></div>`;
+    <div class="goal-progress-actions"><span class="${achieved?'goal-achieved':'muted'}">${achieved?'已达成':`还差 <b class="money">${insightMoney(Math.max(0,g.target-g.saved))}</b>`}</span><button class="btn btn-soft btn-sm" data-action="goal-deposit" data-id="${esc(g.id)}">${icon('plus',13)} 存入一笔</button></div>`:'<p class="small muted">旅行、新设备，或任何让你开心的事。</p>'}</div></div>`;
 }
 
 function insightMoney(value) {
@@ -326,6 +456,7 @@ function monthlyTrendPanel() {
 function subscriptionTime(sub,due){return String(subscriptionDueHour(sub,due)).padStart(2,'0')+':00'}
 function subscriptionStatus(sub){
  const now=new Date(),status=subscriptionExpiryStatus(sub,now),due=nextSubscriptionDue(sub,now),clock=beijingDateTime(now);
+ status.due=due;
  status.pending=Boolean(due&&(due<clock.date||due===clock.date&&subscriptionDueHour(sub,due)<=clock.hour));
  if(status.source==='renewal'){
   status.time=subscriptionTime(sub,status.date)+' 北京时间';
@@ -334,10 +465,16 @@ function subscriptionStatus(sub){
  }
  return status;
 }
-function upcoming(){const now=new Date();return state.subscriptions.filter(s=>s.active&&nextSubscriptionDue(s,now)).sort((a,b)=>{const ad=nextSubscriptionDue(a,now),bd=nextSubscriptionDue(b,now);return (ad+' '+subscriptionTime(a,ad)).localeCompare(bd+' '+subscriptionTime(b,bd))})}
-function subPreview(){const subs=upcoming().slice(0,3);return `<section class="panel"><div class="panel-head"><div><h2>${icon('repeat',17)} 会员订阅</h2><p>下一次续费，提前心中有数</p></div><button class="text-btn" data-page="subscriptions">管理 ${icon('arrow',12)}</button></div><div class="sub-preview">${subs.length?subs.map(s=>`<button class="subscription-item" data-action="edit-subscription" data-id="${s.id}" style="text-align:left;padding:0">${subIcon(s)}<span class="service-info"><b>${esc(s.name)}${s.tier?`<span class="inline-tier">${esc(s.tier)}</span>`:''}</b><small>${dateLabel(nextSubscriptionDue(s,new Date()))} ${subscriptionTime(s,nextSubscriptionDue(s,new Date()))} 北京时间${subscriptionStatus(s).pending?'待扣账':'扣账'} · ${esc(accountName(s.accountId))}</small></span><span class="service-price money">${esc(subscriptionMoney(s))}<small>${s.recurring?'每'+subscriptionPeriodLabel(s):'单次'}</small></span></button>`).join(''):empty('还没有订阅','加上你的第一项会员，让账本替你记住。','add-subscription','添加订阅')}</div><div class="subscription-footer"><span>连续订阅 / 月${recurringConversionNote()}${hasForeign()?' · 折合 CNY':''}</span><b class="money">${yuan(recurringTotal())}</b></div></section>`}
+function upcoming() {
+ const now = new Date();
+ return state.subscriptions.filter(sub => sub.active)
+  .map(sub => ({ sub, due: nextSubscriptionDue(sub, now) }))
+  .filter(entry => entry.due)
+  .sort((a,b) => a.due.localeCompare(b.due) || subscriptionDueHour(a.sub,a.due) - subscriptionDueHour(b.sub,b.due))
+  .map(entry => entry.sub);
+}
 function empty(title,copy,action,label){return `<div class="empty">${icon('leaf',25)}<strong>${title}</strong><p>${copy}</p>${action?`<button class="btn btn-primary btn-sm" data-action="${action}">${icon('plus',13)} ${label}</button>`:''}</div>`}
-function transactionTable(rows, grouped = false) {
+function transactionTable(rows, grouped = false, offset = 0, limit = Infinity) {
   if (!rows.length) {
     const filtered = grouped && Boolean(query.trim() || filter !== 'all' || accountFilter || categoryFilter || dateFilter);
     return filtered ? empty('没有匹配的账单','换个关键词，或移除上方的筛选条件再看看。') :
@@ -345,26 +482,33 @@ function transactionTable(rows, grouped = false) {
   }
   const fullDate = grouped && isCrossMonthSearch();
   const rowHtml = t => {
+    const value = hidden ? '••••' : formatMoney(t.amount, t.currency || accountCurrency(accountById(t.accountId)));
     const subtitle = t.subscriptionId ? '订阅自动记账' : t.mobileCapture ? '手机通知记账' :
       t.type === 'transfer' ? '账户间流转' : t.note ? t.note.slice(0,25) : '';
-    return `<tr><td><div class="transaction-title"><span class="category-icon" ${t.type==='income'?'style="background:#eef4e6;color:#7d985e"':''}>${icon(categoryIcons[t.category]||'wallet',15)}</span><div><b>${esc(t.title)}</b>${subtitle?`<small>${esc(subtitle)}</small>`:''}</div></div></td>
+    return `<tr${value.length>12?' data-wide':''}><td><div class="transaction-title"><span class="category-icon" data-kind="${esc(t.type)}" data-symbol="${categoryIcons[t.category]||'wallet'}">${icon(categoryIcons[t.category]||'wallet',15)}</span><div><b>${esc(t.title)}</b>${subtitle?`<small>${esc(subtitle)}</small>`:''}</div></div></td>
       <td><span class="category-tag">${esc(t.category)}</span></td>
       <td class="muted">${esc(accountName(t.accountId))}${t.type==='transfer'?` → ${esc(accountName(t.toAccountId))}`:''}</td>
       <td class="muted">${esc((fullDate?t.date:t.date.slice(5)).replaceAll('-',' / '))}</td>
-      <td class="amount-cell money ${t.type==='income'?'positive':t.type==='expense'?'':'muted'}">${t.type==='income'?'+':t.type==='expense'?'−':''}${esc(formatMoney(t.amount,t.currency||accountCurrency(accountById(t.accountId))))}${t.type==='transfer'&&accountCurrency(accountById(t.accountId))!==accountCurrency(accountById(t.toAccountId))?`<small class="transaction-fx-note money">→ ${esc(formatMoney(t.toAmount,t.toCurrency||accountCurrency(accountById(t.toAccountId))))}</small>`:t.type!=='transfer'&&(t.currency||accountCurrency(accountById(t.accountId)))!=='CNY'?`<small class="transaction-fx-note money">≈ ${yuan(transactionCnyAmount(t,state))}</small>`:''}</td>
-      <td class="table-actions"><button class="icon-btn" data-action="edit-transaction" data-id="${esc(t.id)}" aria-label="编辑${esc(t.title)}">${icon('more',15)}</button></td></tr>`;
+      <td class="amount-cell money ${t.type==='income'?'positive':t.type==='expense'?'':'muted'}">${t.type==='income'?'+':t.type==='expense'?'−':''}${esc(value)}${hidden?'':t.type==='transfer'&&accountCurrency(accountById(t.accountId))!==accountCurrency(accountById(t.toAccountId))?`<small class="transaction-fx-note money">→ ${esc(formatMoney(t.toAmount,t.toCurrency||accountCurrency(accountById(t.toAccountId))))}</small>`:t.type!=='transfer'&&(t.currency||accountCurrency(accountById(t.accountId)))!=='CNY'?`<small class="transaction-fx-note money">≈ ${yuan(transactionCnyAmount(t,state))}</small>`:''}</td>
+      <td class="table-actions"><div class="row-tools">${grouped?`<button class="icon-btn" data-action="repeat-entry" data-id="${esc(t.id)}" title="再记一笔，使用今天的日期" aria-label="再记一笔，${esc(t.title)}">${icon('repeat',16)}</button>`:''}<button class="icon-btn" data-action="edit-transaction" data-id="${esc(t.id)}" aria-label="编辑${esc(t.title)}">${icon('edit',15)}</button></div></td></tr>`;
   };
-  const body = grouped ? groupTransactionsByDay(rows,state).map(group => {
+  // Group before paging so a day split across two pages still shows its full subtotal.
+  let position = 0;
+  const body = grouped ? groupTransactionsByDay(rows,state,{ordered:true}).map(group => {
+    const start = position;
+    position += group.count;
+    if (position <= offset || start >= offset + limit) return '';
+    const visible = group.rows.slice(Math.max(0, offset - start), offset + limit - start);
     const weekday = ['日','一','二','三','四','五','六'][new Date(`${group.date}T12:00:00`).getDay()];
-    return `<tr class="transaction-day-row"><td colspan="6"><div class="transaction-day-heading"><b>${fullDate?esc(group.date.slice(0,4))+' 年 ':''}${esc(dateLabel(group.date))} · 周${weekday}</b><span>支出 <b class="money">${yuan(group.expense)}</b> · 收入 <b class="money">${yuan(group.income)}</b>${hasForeign()?' · 折合 CNY':''}</span></div></td></tr>${group.rows.map(rowHtml).join('')}`;
+    return `<tr class="transaction-day-row"><td colspan="6"><div class="transaction-day-heading"><b>${fullDate?esc(group.date.slice(0,4))+' 年 ':''}${esc(dateLabel(group.date))} · 周${weekday}</b><span>支出 <b class="money">${insightMoney(group.expense)}</b> · 收入 <b class="money">${insightMoney(group.income)}</b>${hasForeign()?' · 折合 CNY':''}</span></div></td></tr>${visible.map(rowHtml).join('')}`;
   }).join('') : rows.map(rowHtml).join('');
   return `<div class="table-wrap"><table><thead><tr><th>收支事项</th><th>分类</th><th>账户</th><th>日期</th><th style="text-align:right">金额</th><th></th></tr></thead><tbody>${body}</tbody></table></div>`;
 }
 function budgetPaceNote(pace) {
  return pace ? `<div class="budget-pace-note is-${pace.status}"><span>${esc(pace.label)}</span><span class="budget-calendar-progress">本月已过 ${Math.round(pace.expectedPercent)}%</span></div>` : '';
 }
-function accountAllocation() {
- const shares = accountBalanceShares(state, getCnyBalances(state, today()));
+function accountAllocation(cnyBalances = getCnyBalances(state, today())) {
+ const shares = accountBalanceShares(state, cnyBalances);
  if (!shares) return '';
  const segments = shares.segments.map(segment => {
   const theme = segment.account ? accountCardArtKey(segment.account) : 'generic';
@@ -375,7 +519,7 @@ function accountAllocation() {
  });
  const label = '正余额账户占比：' + segments.map(segment => segment.name + (hidden ? '' : ` ${segment.percent.toFixed(1)}%`)).join('、') + (hidden ? '（比例已隐藏）' : '');
  return `<button type="button" class="account-allocation" data-page="accounts" aria-label="查看我的资产">
-  <span class="account-allocation-bar" role="img" aria-label="${esc(label)}">${segments.map(segment => `<span class="account-allocation-segment"${segment.theme} style="--allocation-color:${esc(segment.color)};width:${segment.percent}%" aria-hidden="true"></span>`).join('')}</span>
+  <span class="account-allocation-bar" ${hidden?'hidden':''} role="img" aria-label="${esc(label)}">${segments.map(segment => `<span class="account-allocation-segment"${segment.theme} style="--allocation-color:${esc(segment.color)};width:${segment.percent}%" aria-hidden="true"></span>`).join('')}</span>
   <span class="account-allocation-legend">${segments.map(segment => `<span class="account-allocation-item"><i${segment.theme} style="--allocation-color:${esc(segment.color)}" aria-hidden="true"></i><span>${esc(segment.name)}</span><span class="money">${insightMoney(segment.amount)}</span></span>`).join('')}${shares.hasDebt ? '<span class="account-allocation-debt">不含负债</span>' : ''}</span>
  </button>`;
 }
@@ -388,30 +532,143 @@ function openFrequentExpense(title) {
  const item = frequentExpenses(state, today(), transactionDefaults('expense').accountId).find(entry => entry.title === title);
  if (item) transactionModal(undefined, 'expense', { title: item.title, category: item.category, accountId: item.accountId, focusAmount: true });
 }
-function overview(){
- const m=monthly(),d=totals(state.transactions.filter(t=>t.date===today())),budget=state.settings.monthlyBudget;
- const pct=budget?Math.round(m.expense/budget*100):0,hasAccounts=Boolean(state.accounts.length),rows=sortedRows(monthRows()).slice(0,4),subs=upcoming().slice(0,3);
- const currentMonth=month===today().slice(0,7),monthPrefix=currentMonth?'本月':Number(month.slice(5))+' 月';
- const pace=budgetPace({month,today:today(),budget,expense:m.expense});
- const g=state.goals[0],goalPct=g?Math.min(100,Math.round(g.saved/g.target*100)):0;
- return `<div class="overview-heading"><div class="overview-intro"><p class="overview-kicker"><span></span>${Number(today().slice(5,7))} 月 ${Number(today().slice(8))} 日 · ${['周日','周一','周二','周三','周四','周五','周六'][new Date(today()+'T12:00:00').getDay()]}</p><h1>每一笔<span>，</span>都心中有数。</h1><p class="overview-subtitle">好好生活，慢慢积累。</p></div><div class="overview-date">${monthControl()}</div><img class="overview-art" src="/assets/illustrations/ledger-bloom.png" alt="" aria-hidden="true" width="180" height="144"></div>
- ${state.demo?demoBanner():''}
- <div class="overview-lead">
-  <section class="balance-board" aria-label="资产总览">
-   <div class="balance-topline"><span>${icon('wallet',18)} 当前净资产${hasForeign()?' <em class="currency-badge">折合 CNY</em>':''}</span><button class="icon-btn" data-action="privacy" aria-label="${hidden?'显示':'隐藏'}金额">${icon('eye',19)}</button></div>
-   <button class="balance-value money ${amount(netWorth()).length>11?'long-balance':''}" data-page="accounts" aria-label="查看我的资产"><span>¥</span>${amount(netWorth())}${icon('arrow',27)}</button>
-   ${accountAllocation()}
-   <div class="balance-caption"><span>${state.accounts.length} 个账户${hasForeign()?' · 按账户汇率折算':'的当前余额'}</span><button data-page="accounts">管理账户 ${icon('right',14)}</button></div>
-   <div class="balance-month"><span>${monthPrefix}收支</span><i></i><button data-page="insights">查看分析 ${icon('right',13)}</button></div>
-   <div class="balance-stats"><button data-action="view-income"><span><i class="income-dot"></i>收入</span><strong class="money" style="--digits:${Math.max(10,amount(m.income).length+2)}">${yuan(m.income)}</strong><small class="${currentMonth?'money':''}">${currentMonth?'今日 '+yuan(d.income):'所选月份收入'}</small></button><button data-action="view-expense"><span><i class="expense-dot"></i>支出</span><strong class="money" style="--digits:${Math.max(10,amount(m.expense).length+2)}">${yuan(m.expense)}</strong><small class="${currentMonth?'money':''}">${currentMonth?'今日 '+yuan(d.expense):'所选月份支出'}</small></button><div><span><i class="balance-dot"></i>结余</span><strong class="money" style="--digits:${Math.max(10,amount(m.income-m.expense).length+2)}">${yuan(m.income-m.expense)}</strong><small>收入减去支出</small></div></div>
+function balanceBoard(m) {
+ const { netWorth } = getBalanceSnapshot(state,today());
+ const stats = [
+  ['view-income','down','收入',m.income],
+  ['view-expense','up','支出',m.expense],
+  ['insights','wallet','结余',m.income - m.expense],
+ ];
+ return `<section class="balance-board" aria-label="资产总览">
+   <div class="balance-hero">
+     <img class="wallet-art" src="/assets/illustrations/ledger-bloom.png" alt="" width="220" height="220">
+     <div class="balance-topline">${icon('wallet',16)} 当前净资产${hasForeign()?' · 折合 CNY':'（元）'}${privacyButton()}</div>
+     <button class="balance-value money" data-page="accounts" aria-label="查看我的资产" style="--digits:${amount(netWorth).length}">${hidden?'••••':`<span>¥</span>${amount(netWorth)}`}</button>
+     <button class="asset-link" data-action="balance-details">${icon('wallet',15)} ${state.accounts.length ? state.accounts.length+' 个账户' : '添加首个账户'} ${icon('right',14)}</button>
+   </div>
+   <div class="balance-stats">${stats.map(([target,glyph,label,value])=>`
+    <button ${target==='insights'?'data-page':'data-action'}="${target}">
+      <span>${icon(glyph,15)} ${periodLabel()}${label}</span>
+      <strong class="money" style="--digits:${amount(value).length+2}"${yuan(value).length>13?' data-wide':''}>${insightMoney(value)}</strong>
+    </button>`).join('')}
+   </div>
+ </section>`;
+}
+
+function weekStrip(date) {
+ const days = recentWeek(state.transactions, date);
+ return `<div class="week-strip" role="group" aria-label="最近七天，点击查账或补记">${days.map(day => {
+  const label = day.date + (day.count ? '，查看 ' + day.count + ' 笔账单' : '，补记一笔');
+  return `<button data-action="${day.count?'insight-day':'record-date'}" data-date="${day.date}"
+    aria-label="${label}" title="${label}" ${day.date===date?'aria-current="date"':''}>
+    <small>${'日一二三四五六'[day.weekday]}</small><b>${Number(day.date.slice(-2))}</b>
+  </button>`;
+ }).join('')}</div>`;
+}
+
+function quickBoard() {
+ const date = today();
+ const rows = state.transactions.filter(t => t.date === date);
+ const expense = insightMoney(totals(rows).expense);
+ const dateText = `${dateLabel(date)} · 周${'日一二三四五六'[new Date(date+'T12:00:00').getDay()]}`;
+ const started = state.accounts.length > 0;
+ return `<section class="quick-board">
+   <div class="board-head"><h2>${icon('spark',17)} ${started?'快捷记账':'开始记账'}</h2><button class="text-btn" data-action="bill-days" aria-label="收支日历">${icon('calendar',15)} ${dateText}</button></div>
+   <div class="today-info"${expense.length>12?' data-wide':''}>
+     <div>${started ? `<span>今日支出 · ${rows.length} 笔记录${hasForeign()?' · 折合 CNY':''}</span><b class="money">${expense}</b>` :
+       '<h3>添加第一个账户</h3><p>从钱包或银行卡开始，<br>填入当前余额即可记账。</p>'}</div>
+     <img src="/assets/illustrations/journal.svg" width="154" height="108" alt="">
+   </div>
+   ${started ? `${weekStrip(date)}<div class="quick-actions">
+     <button data-action="add-expense">${icon('up',18)}记支出</button>
+     <button data-action="add-income">${icon('down',18)}记收入</button>
+     <button data-action="add-transfer">${icon('repeat',18)}转账</button>
+   </div>${frequentExpenseButtons()}` :
+    `<div class="first-actions"><button class="btn btn-primary" data-action="add-account">${icon('plus',17)}添加账户</button><button class="btn btn-outline" data-action="import">导入备份</button></div>`}
+ </section>`;
+}
+
+function spendingPanel() {
+ const days = expenseComparison(state, month, today(), cumulative);
+ return `<section class="spending-panel">
+   <div class="board-head"><h2>支出趋势</h2>
+    <div class="segmented" role="group" aria-label="支出趋势统计方式">${['每日','累计'].map((label,i)=>`<button data-action="plot-mode" data-mode="${i}" aria-pressed="${cumulative===Boolean(i)}" class="${cumulative===Boolean(i)?'selected':''}">${label}</button>`).join('')}</div>
+   </div>
+   <div class="plot-meta"><span>${periodLabel()}</span><span>上月</span><button data-action="bill-days" class="text-btn">${icon('calendar',15)} 收支日历 ${icon('right',13)}</button></div>
+   ${expensePlot(days,yuan,hidden)}
+ </section>`;
+}
+
+function plans(expense) {
+ const budget = state.settings.monthlyBudget;
+ const pct = budget ? Math.round(expense / budget * 100) : 0;
+ const pace = budgetPace({month,today:today(),budget,expense});
+ const goal = state.goals.find(item => item.saved < item.target) || state.goals[0];
+ const saved = goalPercent(goal);
+ return `<div class="plans">
+  <section class="budget-strip">
+   <div class="board-head"><h2>${periodLabel()}预算</h2><button class="text-btn" data-action="budget">${budget?'调整预算':'设置预算'} ${icon('right',14)}</button></div>
+   ${budget ? `<div class="extra-copy">
+      <p>${expense > budget?'超出':'剩余'} <b class="money">${insightMoney(Math.abs(budget-expense))}</b> <span class="money">/ ${insightMoney(budget)}</span></p>
+      <div class="budget-progress-track"><div class="progress ${expense>budget?'over-limit':''}"><span style="width:${hidden?0:Math.min(pct,100)}%"></span></div>${pace?`<i class="budget-pace-marker" style="left:${pace.expectedPercent}%" aria-hidden="true"></i>`:''}</div>
+      ${hidden?'':budgetPaceNote(pace) || `<small>已用 ${pct}%</small>`}
+     </div>` : `<p>设置每月花费上限，<br>随时查看可用额度。</p>`}
+   <img src="/assets/illustrations/savings.svg" alt="" width="110" height="88">
   </section>
-  <section class="record-board"><div class="record-label">${icon('spark',17)} ${hasAccounts?'今日记录':'开始你的账本'}<span>${state.transactions.filter(t=>t.date===today()).length} 笔</span></div><h2>${hasAccounts?'随手记，轻松一点。':'从第一个账户开始。'}</h2>${hasAccounts?`<div class="record-today"><span>今日支出${hasForeign()?' · 折合 CNY':''}</span><strong class="money">${yuan(d.expense)}</strong></div>`:'<p>添加钱包或银行卡，填入真实余额。<br>你的财务空间就准备好了。</p>'}${frequentExpenseButtons()}<button class="record-primary" data-action="${hasAccounts?'add-expense':'add-account'}"><span>${icon('plus',21)} ${hasAccounts?'记一笔支出':'添加第一个账户'}</span><i>${icon('right',18)}</i></button><div class="record-secondary"><button data-action="add-income">${icon('down',16)} 记收入</button><button data-action="add-transfer">${icon('repeat',16)} 转账</button></div><div class="record-foot">${icon('shield',12)} ${hasAccounts?'本地保存，随时与手机同步':'余额由你填写，安心开始'}</div></section>
- </div>
- <div class="overview-content">
-  <section class="activity-panel"><div class="dashboard-section-head"><div><span class="section-mark coral">${icon('ledger',19)}</span><h2>最近账单</h2><span class="section-note">${monthPrefix}</span></div><button class="text-btn" data-action="view-all-transactions">全部账单 ${icon('right',14)}</button></div>${rows.length?transactionTable(rows):`<div class="activity-empty"><div class="receipt-illustration" aria-hidden="true"><span>${icon('check',20)}</span><i></i><i></i><i></i><b>HELLO, LIFE.</b></div><div><h3>${state.transactions.length?'这个月，还没有账单。':'故事，等你写下第一笔。'}</h3><p>${state.transactions.length?'可以切换月份，看看之前的记录。':'从今天开始，让钱的来去清清楚楚。'}</p><button class="text-btn" data-action="${hasAccounts?'add-transaction':'add-account'}">${hasAccounts?'记下第一笔':'先添加一个账户'} ${icon('arrow',15)}</button></div></div>`}</section>
-  <section class="subscriptions-panel"><div class="dashboard-section-head"><div><span class="section-mark purple">${icon('repeat',19)}</span><h2>会员订阅</h2></div><button class="icon-btn" data-action="add-subscription" aria-label="添加订阅">${icon('plus',18)}</button></div><div class="subscriptions-total"><span>连续订阅 / 月${recurringConversionNote()}</span><b class="money">${yuan(recurringTotal())}</b></div>${subs.length?`<div class="sub-preview">${subs.map(s=>`<button class="subscription-item" data-action="edit-subscription" data-id="${esc(s.id)}">${subIcon(s)}<span class="service-info"><b>${esc(s.name)}</b><small class="expiry-text expiry-${subscriptionStatus(s).tone}" title="${esc(subscriptionStatus(s).detail)}">${esc(subscriptionStatus(s).label)}${s.tier?' · '+esc(s.tier):''}</small></span><span class="service-price money">${esc(subscriptionMoney(s))}<small>/ ${subscriptionPeriodLabel(s)}</small></span></button>`).join('')}</div>`:`<div class="subscriptions-empty"><div class="service-orbit" aria-hidden="true">${subscriptionCatalog.slice(0,3).map(s=>`<span><img src="${esc(s.logo)}" alt="" width="23" height="23"></span>`).join('')}</div><h3>喜欢的服务，安排明白。</h3><p>添加你的会员，续费日期不再忘记。</p></div>`}<button class="subscription-manage" data-page="subscriptions">${subs.length?'管理我的订阅':'查看会员选项'} ${icon('right',14)}</button></section>
- </div>
- <div class="overview-extras"><section class="budget-strip"><div class="extra-symbol">${icon('chart',23)}</div><div class="extra-copy"><h2>${monthPrefix}预算<span class="${budget?'money':''}">${budget?(m.expense>budget?'已超预算':'已用 '+pct+'%'):'还未设置'}</span></h2>${budget?`<p>${m.expense>budget?'超出':'剩余'} <b class="money">${yuan(Math.abs(budget-m.expense))}</b><span class="muted"> / 预算 <span class="money">${yuan(budget)}</span></span></p><div class="budget-progress-track"><div class="progress"><span style="width:${Math.min(pct,100)}%"></span></div>${pace?`<i class="budget-pace-marker" style="left:${pace.expectedPercent}%" aria-hidden="true"></i>`:''}</div>${budgetPaceNote(pace)}`:'<p>为日常花销，留一点计划。</p>'}</div><button class="icon-btn" data-action="budget" aria-label="设置预算">${icon('arrow',17)}</button></section><section class="wish-strip"><div class="extra-symbol">${icon('goal',24)}</div><div class="extra-copy"><h2>${g?esc(g.name):'给喜欢的事，存一点。'}${g?`<span class="money">${goalPct}%</span>`:''}</h2><p>${g?`已存 <b class="money">${yuan(g.saved)}</b>`:'把下一个小心愿，慢慢变成现实。'}</p></div><button class="icon-btn" ${g?'data-page="goals"':'data-action="add-goal"'} aria-label="${g?'查看储蓄心愿':'创建储蓄目标'}">${icon(g?'arrow':'plus',17)}</button></section></div>`;
+  <section class="wish-strip">
+   <div class="board-head"><h2>心愿储蓄</h2><button class="text-btn" ${goal?'data-page="goals"':'data-action="add-goal"'}>${goal?'全部心愿':'新建心愿'} ${icon('right',14)}</button></div>
+   ${goal ? `<button class="wish-deposit" aria-label="为${esc(goal.name)}存入一笔" data-action="goal-deposit" data-id="${esc(goal.id)}"><span>${esc(goal.name)}</span><span class="money">${insightMoney(goal.saved)}${hidden?'':' · '+saved+'%'}</span>${icon('plus',18)}</button>` : '<p>为旅行、新设备或礼物<br>存下第一笔钱。</p>'}
+  </section>
+ </div>`;
+}
+
+function recentBills(rows) {
+ return `<section class="activity-panel">
+   <div class="board-head"><h2>最近账单</h2><button class="text-btn" data-action="view-all-transactions">全部账单 ${icon('right',14)}</button></div>
+   ${rows.length ? transactionTable(rows) : empty('当月暂无账单',state.transactions.length?'切换月份查看历史记录。':'收入、支出和转账会显示在这里。',state.accounts.length?'add-transaction':'add-account',state.accounts.length?'记一笔':'添加账户')}
+ </section>`;
+}
+
+function upcomingPanel() {
+ const subs = upcoming().slice(0,3);
+ const items = subs.map(sub=>{
+  const status = subscriptionStatus(sub);
+  const price = hidden ? '••••' : subscriptionMoney(sub);
+  return `<button class="subscription-item" data-action="edit-subscription" data-id="${esc(sub.id)}"${price.length>12?' data-wide':''}>
+    ${subIcon(sub)}<span class="service-info"><b>${esc(sub.name)}</b><small class="expiry-text expiry-${status.tone}" title="${esc(status.detail)}">${esc(status.label)}${sub.tier?' · '+esc(sub.tier):''}</small></span>
+    <span class="service-price money">${esc(price)}<small>/ ${subscriptionPeriodLabel(sub)}</small></span>
+   </button>`;
+ }).join('');
+ return `<section class="subscriptions-panel">
+   <div class="board-head"><h2>会员订阅</h2><button class="text-btn" data-page="subscriptions">管理订阅 ${icon('right',14)}</button></div>
+   ${items?`<div class="sub-preview">${items}</div><div class="subscription-footer"><button class="text-btn" data-action="booking-plan">${icon('calendar',14)} 扣款预览 ${icon('right',13)}</button><span>月均 <b class="money">${insightMoney(recurringTotal())}</b></span></div>`:
+   `<div class="subscriptions-empty"><div class="service-orbit" aria-hidden="true">${subscriptionCatalog.slice(0,3).map(s=>`<img src="${esc(s.logo)}" alt="" width="38" height="38">`).join('')}</div><p>暂无待扣款的订阅</p><button class="text-btn" data-action="add-subscription">${icon('plus',15)} 添加订阅</button></div>`}
+ </section>`;
+}
+
+function accountStarters() {
+ return `<section class="starter-panel">
+   <div class="board-head"><h2>常用账户</h2><button class="text-btn" data-action="add-account">自定义账户 ${icon('right',14)}</button></div>
+   <p>选择账户类型，填写余额就能开始记账。</p>
+   <div class="starter-list">${accountPresets.map(p => `
+    <button data-action="start-account" data-id="${p.id}">
+      ${accountLogo({providerId:p.id})}<span>${esc(p.name)}</span>${icon('plus',15)}
+    </button>`).join('')}
+   </div>
+ </section>`;
+}
+
+function overview(){
+ const rows = monthRows();
+ const m = totals(rows);
+ return heading('财务总览',state.accounts.length?addButton():'') + (state.demo?demoBanner():'') + `
+  <div class="overview-grid">
+   ${balanceBoard(m)}
+   ${quickBoard()}
+   ${state.accounts.length ? spendingPanel() : accountStarters()}
+   ${plans(m.expense)}
+   ${state.accounts.length ? recentBills(sortedRows(rows).slice(0,4)) + upcomingPanel() : ''}
+  </div>`;
 }
 
 function isCrossMonthSearch() { return Boolean(query.trim()) && searchScope === 'all'; }
@@ -427,12 +684,12 @@ function transactionCategories() {
   return [...new Set([...categoryOptions(state,'expense'),...categoryOptions(state,'income'),...state.transactions.map(t=>t.category)])];
 }
 function filteredTransactions() {
-  const needle = query.trim().toLowerCase();
+  const matches = billMatcher(state, query, hidden);
   const rows = isCrossMonthSearch() ? state.transactions : monthRows();
   return sortedRows(rows.filter(t => (filter==='all'||t.type===filter) &&
     (!accountFilter||t.accountId===accountFilter||t.toAccountId===accountFilter) &&
     (!categoryFilter||t.category===categoryFilter) && (!dateFilter||t.date===dateFilter) &&
-    (!needle||[t.title,t.note,t.category,accountName(t.accountId),t.toAccountId?accountName(t.toAccountId):''].join(' ').toLowerCase().includes(needle))));
+    matches(t)));
 }
 function transactionFilterTags() {
   const tags = [];
@@ -444,19 +701,44 @@ function transactionFilterTags() {
   if (dateFilter) tags.push(['date',`日期：${dateFilter}`]);
   return tags.length ? `<div class="transaction-filter-tags" aria-label="已生效的筛选">${tags.map(([key,label])=>`<button class="category-tag" data-action="remove-transaction-filter" data-filter-key="${key}" aria-label="移除${esc(label)}">${esc(label)} ${icon('close',12)}</button>`).join('')}<button class="text-btn" data-action="clear-transaction-filters">清除筛选</button></div>` : '';
 }
-function transactions() {
+function transactionResults(requested = 1) {
   const rows = filteredTransactions();
   const scope = isCrossMonthSearch() ? '全部月份 · 搜索结果' : `${monthLabel()}${query.trim()?' · 搜索结果':''}`;
-  return heading('收支账单','收入从哪里来，支出去向哪里，全部清清楚楚。','THE STORY BEHIND EVERY NUMBER.',monthControl()+addButton())+demoBanner()+statCards()+`
+  const size = 100;
+  const pages = Math.max(1,Math.ceil(rows.length / size));
+  const current = Math.min(pages, Math.max(1,requested));
+  const pager = pages > 1 ? `<div class="bill-pager">
+    <button class="btn btn-soft btn-sm" data-action="bill-page" data-number="${current-1}" ${current===1?'disabled':''}>上一页</button>
+    <span>${current} / ${pages} 页</span>
+    <button class="btn btn-soft btn-sm" data-action="bill-page" data-number="${current+1}" ${current===pages?'disabled':''}>下一页</button></div>` : '';
+  const searchOptions = query.trim() ? `<div class="segmented transaction-search-scope" aria-label="搜索范围">${[['month','本月'],['all','全部月份']].map(([v,label])=>`<button data-action="transaction-search-scope" data-scope="${v}" class="${searchScope===v?'selected':''}" aria-pressed="${searchScope===v}">${label}</button>`).join('')}</div>` : '';
+  return `${searchOptions}${transactionFilterTags()}<section class="panel transaction-panel" data-bill-page="${current}">
+    ${transactionTable(rows,true,(current-1)*size,size)}
+    <div class="footer-count">共 ${rows.length} 笔 · ${scope}${pager}</div>
+  </section>`;
+}
+function transactions(billPage = 1) {
+  return heading('收支账单',`<button class="btn btn-outline" data-action="bill-days">${icon('calendar',16)} 收支日历</button>`+addButton())+demoBanner()+statCards()+`
     <div class="page-tools"><div class="segmented">${[['all','全部账单'],['expense','支出'],['income','收入'],['transfer','转账']].map(([v,l])=>`<button data-filter="${v}" class="${filter===v?'selected':''}">${l}</button>`).join('')}</div>
-      <div class="filter-row"><input class="table-search" id="transaction-search" aria-label="筛选账单" placeholder="搜索事项、银行、尾号" value="${esc(query)}">
+      <div class="filter-row"><input class="table-search" id="transaction-search" aria-label="筛选账单" placeholder="搜索事项、账户、日期或金额" value="${esc(query)}">
       <select class="filter-select" id="account-filter" aria-label="按账户筛选"><option value="">全部账户</option>${state.accounts.map(a=>`<option value="${esc(a.id)}" ${accountFilter===a.id?'selected':''}>${esc(accountLabel(a))}</option>`).join('')}</select>
       <select class="filter-select" id="category-filter" aria-label="按分类筛选"><option value="">全部分类</option>${transactionCategories().map(c=>`<option value="${esc(c)}" ${categoryFilter===c?'selected':''}>${esc(c)}</option>`).join('')}</select>
       <button class="icon-btn" data-action="export-csv" title="导出当前账单CSV" aria-label="导出当前账单CSV">${icon('download',16)}</button></div>
-    </div>${query.trim()?`<div class="segmented transaction-search-scope" aria-label="搜索范围">${[['month','本月'],['all','全部月份']].map(([v,label])=>`<button data-action="transaction-search-scope" data-scope="${v}" class="${searchScope===v?'selected':''}" aria-pressed="${searchScope===v}">${label}</button>`).join('')}</div>`:''}
-    ${transactionFilterTags()}<section class="panel transaction-panel" style="margin-top:0">${transactionTable(rows,true)}<div class="footer-count">共 ${rows.length} 笔 · ${scope}</div></section>`;
+    </div><div id="bill-results">${transactionResults(billPage)}</div>`;
 }
-function accounts(){const b=balances(),cny=getCnyBalances(state,today());return heading('我的资产','统一管理银行卡、钱包、现金和负债，资产变化一眼看懂。','A HOME FOR EVERY YUAN.',`<button class="btn btn-outline" data-action="add-transfer">${icon('repeat',16)} 转移资产</button><button class="btn btn-primary" data-action="add-account">${icon('plus',16)} 添加账户</button>`)+demoBanner()+`<div class="summary-grid"><div class="summary-card"><span class="stat-icon">${icon('wallet')}</span><div><small>净资产</small><b class="money">${yuan(netWorth())}</b></div></div><div class="summary-card"><span class="stat-icon">${icon('up')}</span><div><small>正向资产</small><b class="money">${yuan(Object.values(cny).filter(v=>v>0).reduce((a,v)=>a+v,0))}</b></div></div><div class="summary-card"><span class="stat-icon orange">${icon('down')}</span><div><small>待偿还负债</small><b class="money">${yuan(-Object.values(cny).filter(v=>v<0).reduce((a,v)=>a+v,0))}</b></div></div></div>`+renderAccountLibrary({state,balances:b,cnyBalances:cny,view:accountView,expandedBanks,dealBankId:dealBank,icon,accountLogo})}
+function accounts(){
+ const {balances, cnyBalances, netWorth} = getBalanceSnapshot(state,today());
+ const values = Object.values(cnyBalances);
+ const assets = values.reduce((total,value)=>total+Math.max(value,0),0);
+ const debt = values.reduce((total,value)=>total-Math.min(value,0),0);
+ const wide = [netWorth,assets,debt].some(value=>yuan(value).length>13);
+ return heading('我的资产',`<button class="btn btn-outline" data-action="add-transfer">${icon('repeat',16)} 转移资产</button><button class="btn btn-primary" data-action="add-account">${icon('plus',16)} 添加账户</button>`)+demoBanner()+`
+  <div class="summary-grid"${wide?' data-wide':''}>
+    <div class="summary-card"><span class="stat-icon purple">${icon('wallet')}</span><div><small>净资产</small><b class="money">${insightMoney(netWorth)}</b><button class="text-btn" data-action="balance-details">余额明细 ${icon('right',13)}</button></div></div>
+    <div class="summary-card"><span class="stat-icon">${icon('up')}</span><div><small>正向资产</small><b class="money">${insightMoney(assets)}</b></div></div>
+    <div class="summary-card"><span class="stat-icon orange">${icon('down')}</span><div><small>待偿还负债</small><b class="money">${insightMoney(debt)}</b></div></div>
+  </div>`+renderAccountLibrary({state,balances,cnyBalances,hidden,view:accountView,expandedBanks,dealBankId:dealBank,icon,accountLogo});
+}
 function subscriptionAccountLabel(account){return subscriptionAccountTypes.find(type=>type.id===account.type)?.label||'其他'}
 function expiryBanner(status){return '<div class="expiry-banner expiry-'+status.tone+'">'+icon(status.tone==='expired'?'info':'calendar',17)+'<span><b>'+esc(status.label)+'</b><small>'+esc(status.detail)+'</small></span></div>'}
 // A comparison can exceed one record's money limit (negative balance plus a full fee).
@@ -478,43 +760,129 @@ function updateSubscriptionPayment(){
  let fee=null;try{fee=parseMoney(form.elements.amount.value,accountCurrency(accountById(form.elements.accountId.value)))}catch{}
  preview.innerHTML=subscriptionPayment(form.elements.accountId.value,fee,{editing:true});
 }
+function subscriptionSwitch(s) {
+ const label = (s.active ? '暂停' : '恢复') + esc(s.name) + '自动记账';
+ return `<button class="switch ${s.active?'on':''}" role="switch" aria-checked="${s.active}" aria-label="${label}" title="${label}" data-action="toggle-subscription" data-id="${esc(s.id)}"></button>`;
+}
 // Key facts only: identity, price, expiry and whether the next charge is covered.
 function subscriptionCompact(s,status,currentBalances){
- const account=accountById(s.accountId),code=account?accountCurrency(account):'',shortfall=account?Math.max(0,s.amount-currentBalances[s.accountId]):0;
- const gap=hidden?'<b class="money" aria-label="金额已隐藏">••••</b>':'<b class="money">'+esc(subscriptionDifferenceMoney(shortfall,code))+'</b>';
- return '<section class="subscription-card is-compact '+(s.active?'':'paused')+'" data-expiry="'+status.tone+'"><div class="compact-head">'+subIcon(s)+'<div class="compact-title"><h3>'+esc(s.name)+'</h3>'+(s.tier?'<span class="membership-tier-badge">'+esc(s.tier)+'</span>':'')+'</div><div class="subscription-top-actions">'+(!s.active?'<span class="status-pill paused">记账已暂停</span>':'')+'<button class="icon-btn" data-action="edit-subscription" data-id="'+esc(s.id)+'" aria-label="编辑'+esc(s.name)+'">'+icon('edit',15)+'</button></div></div><div class="money">'+esc(subscriptionMoney(s))+' <small>/ '+subscriptionPeriodLabel(s)+'</small></div><div class="compact-facts"><span class="compact-expiry">'+icon(status.tone==='expired'?'info':'calendar',13)+'<b>'+esc(status.label)+'</b>'+(status.date?'<small>'+esc(status.date+(status.time?' '+status.time:''))+'</small>':'')+'</span>'+(account?'<span class="compact-funding" data-funding="'+(shortfall>0?'shortfall':'enough')+'" title="'+esc(accountLabel(account))+'">'+accountLogo(account)+(shortfall>0?'余额不足，还差 '+gap+(status.pending?' · 待补款':''):'余额充足'+(status.pending?' · 待扣账':''))+'</span>':'')+'</div></section>';
+ const account = accountById(s.accountId);
+ const code = accountCurrency(account);
+ const due = s.active && Boolean(status.due);
+ const shortfall = due && account ? Math.max(0, s.amount - currentBalances[s.accountId]) : 0;
+ const gap = hidden ? '<b class="money" aria-label="金额已隐藏">••••</b>'
+    : `<b class="money">${esc(subscriptionDifferenceMoney(shortfall,code))}</b>`;
+ const label = shortfall > 0 ? '余额不足，还差 ' + gap + (status.pending?' · 待补款':'')
+                              : '余额充足' + (status.pending?' · 待扣账':'');
+ const funding = due && account ? `<span class="compact-funding" data-funding="${shortfall?'shortfall':'enough'}"
+    title="${esc(accountLabel(account))}">${accountLogo(account)}${label}</span>` : '';
+ return `<section class="subscription-card is-compact ${s.active?'':'paused'}" data-expiry="${status.tone}">
+   <div class="compact-head">${subIcon(s)}
+    <div class="compact-title"><h3>${esc(s.name)}</h3>
+     ${s.tier?`<span class="membership-tier-badge">${esc(s.tier)}</span>`:''}
+    </div>
+    <div class="subscription-top-actions"><button class="icon-btn" data-action="edit-subscription" data-id="${esc(s.id)}" aria-label="编辑${esc(s.name)}">${icon('edit',15)}</button></div>
+   </div>
+   <div class="money">${hidden?'••••':esc(subscriptionMoney(s))} <small>/ ${subscriptionPeriodLabel(s)}</small></div>
+   <div class="compact-facts">
+    <span class="compact-expiry">${icon(status.tone==='expired'?'info':'calendar',13)}<b>${esc(status.label)}</b>
+     ${status.date?`<small>${esc(status.date+(status.time?' '+status.time:''))}</small>`:''}
+    </span>
+    <div class="compact-control">${funding || `<span class="muted">${s.active?'本次已记账':'记账已暂停'}</span>`}
+     ${subscriptionSwitch(s)}
+    </div>
+   </div>
+ </section>`;
 }
-function subscriptions(){
- const active=state.subscriptions.filter(s=>s.active).length;
- const currentBalances=balances();
- const entries=state.subscriptions.map(sub=>({sub,status:subscriptionStatus(sub)}));
- const matches=({sub,status})=>(subscriptionFilter==='all'||subscriptionFilter==='upcoming'&&(status.pending||status.days!==null&&status.days>=0&&status.days<=30)||subscriptionFilter==='expired'&&status.tone==='expired'||subscriptionFilter==='unset'&&status.source==='none'||subscriptionFilter==='paused'&&!sub.active)&&(!subscriptionQuery||[sub.name,sub.tier,sub.note,...(sub.linkedAccounts||[]).flatMap(a=>[a.value,a.label,subscriptionAccountLabel(a)])].join(' ').toLowerCase().includes(subscriptionQuery.toLowerCase()));
- const entriesShown=entries.filter(matches).sort((a,b)=>(a.status.date||'9999').localeCompare(b.status.date||'9999'));
- const upcoming=entries.filter(({status})=>status.pending||status.days!==null&&status.days>=0&&status.days<=30).length, expired=entries.filter(({status})=>status.tone==='expired').length;
- const header=heading('会员订阅','账号、会员期限与每次扣账，都记在这里。','SUBSCRIBE TO A GOOD LIFE.', '<button class="btn btn-outline" data-action="calendar">'+icon('calendar',16)+' 扣账日历</button><button class="btn btn-primary" data-action="add-subscription">'+icon('plus',16)+' 添加订阅</button>')+demoBanner();
- const tools='<div class="subscription-tools"><div class="subscription-filters" role="group" aria-label="筛选订阅">'+[['all','全部'],['upcoming','待扣 / 30 天内 · '+upcoming],['expired','已到期 · '+expired],['unset','未设日期'],['paused','已暂停']].map(([value,label])=>'<button data-action="filter-subscriptions" data-value="'+value+'" class="'+(subscriptionFilter===value?'selected':'')+'" aria-pressed="'+(subscriptionFilter===value)+'">'+label+'</button>').join('')+'</div><div class="segmented subscription-view-switch" role="group" aria-label="订阅展示方式">'+[['detailed','详细','ledger'],['compact','简约','grid'],['chart','图表','chart']].map(([view,label,glyph])=>'<button data-action="subscription-view" data-view="'+view+'" class="'+(subscriptionView===view?'selected':'')+'" aria-pressed="'+(subscriptionView===view)+'">'+icon(glyph,14)+label+'</button>').join('')+'</div><input class="subscription-search" id="subscription-search" aria-label="搜索订阅或关联账号" placeholder="搜索订阅、邮箱或账号" value="'+esc(subscriptionQuery)+'"></div>';
- const count='<p class="subscription-count">'+(state.subscriptions.length?'显示 '+entriesShown.length+' / '+state.subscriptions.length+' 项 · 按到期 / 续费日期排序':'添加第一份订阅，把关联账号和会员期限一起记好。')+'</p>';
- if(subscriptionView==='chart')return header+tools+count+renderSubscriptionChart({state,visibleIds:entriesShown.map(({sub})=>sub.id),hidden,icon,subIcon,accountLogo});
- return header+
- '<div class="summary-grid"><div class="summary-card"><span class="stat-icon">'+icon('repeat')+'</span><div><small>连续订阅 / 月'+recurringConversionNote()+(hasForeign()?' · 折合 CNY':'')+'</small><b class="money">'+yuan(recurringTotal())+'</b></div></div><div class="summary-card"><span class="stat-icon purple">'+icon('calendar')+'</span><div><small>连续订阅 / 年估算'+(hasForeign()?' · 折合 CNY':'')+'</small><b class="money">'+yuan(recurringAnnualTotal())+'</b></div></div><div class="summary-card"><span class="stat-icon orange">'+icon('spark')+'</span><div><small>启用的订阅</small><b class="subscription-active-count">'+active+' <small>/ '+state.subscriptions.length+' 项</small></b></div></div></div>'+
- '<div class="subscription-legend" aria-label="到期状态颜色说明"><strong>到期 / 续费提醒</strong><span><i class="expiry-normal"></i>超过 30 天</span><span><i class="expiry-soon"></i>8–30 天</span><span><i class="expiry-urgent"></i>7 天内（含今天）</span><span><i class="expiry-expired"></i>已到期</span><span><i class="expiry-unset"></i>未设置日期</span></div>'+
- tools+
- count+'<div class="page-grid subscription-grid'+(subscriptionView==='compact'?' is-compact':'')+'">'+entriesShown.map(({sub:s,status})=>{
+function showBookingPlan(days = 30) {
+ const { groups, count, date, through } = bookingPlan(state, days);
+ const choices = [7, 30, 90].map(n => `<button data-action="booking-plan" data-days="${n}"
+   class="${days===n?'selected':''}" aria-pressed="${days===n}">${n} 天</button>`).join('');
+ const items = groups.map(({ account, currency, balance, required, shortfall, rows}) => {
+  const money = value => hidden ? '••••' : esc(subscriptionDifferenceMoney(value, currency));
+  const status = hidden ? '金额已隐藏' : shortfall > 0n ? '还差 ' + money(shortfall) : '余额充足';
+  return `<section class="booking-group">
+    <div class="booking-heading">${accountLogo(account)}<div><h3>${esc(accountLabel(account))}</h3>
+      <small>余额 ${hidden?'••••':esc(formatMoney(balance,currency))} · 需备 ${money(required)}</small></div>
+      <strong class="${!hidden && shortfall>0n?'negative':'positive'}">${status}</strong></div>
+    ${rows.map(({sub, first, count, pending, cost}) => `
+      <button data-action="edit-subscription" data-id="${esc(sub.id)}">${subIcon(sub)}
+        <span>${esc(sub.name)} <small>${first} ${subscriptionTime(sub,first)} · ${count} 笔${pending?' · '+pending+' 笔待补':''}</small></span>
+        <b class="money">${money(cost)}</b>${icon('right',14)}
+      </button>`).join('')}
+   </section>`;
+ }).join('');
+ modal('扣款预览','按各账户当前余额估算，包含待补账期。仅供核对，不发起付款。',`
+  <div class="booking-tools"><div class="segmented" role="group" aria-label="预览天数">${choices}</div>
+    <span>${date} 至 ${through} · 共 ${count} 笔</span></div>
+  ${items || empty('没有待扣账期','所选时段内没有需要预留的订阅费用。','add-subscription','添加订阅')}
+  ${items?'<p class="hint">时间为北京时间。每项显示最早扣账时间和全部待扣费用，点击可编辑订阅。</p>':''}`,true);
+}
+
+const subscriptionFilters = [
+ ['all','全部', () => true],
+ ['upcoming','待扣 / 30 天内', ({status}) => status.pending || status.days !== null && status.days >= 0 && status.days <= 30],
+ ['expired','已到期', ({status}) => status.tone === 'expired'],
+ ['unset','未设日期', ({status}) => status.source === 'none'],
+ ['paused','已暂停', ({sub}) => !sub.active],
+];
+
+function subscriptions() {
+ const entries = state.subscriptions.map(sub => ({sub, status:subscriptionStatus(sub)}));
+ const active = entries.filter(({sub}) => sub.active).length;
+ const header = heading('会员订阅', `
+   ${subscriptionView==='chart'?`<button class="btn btn-outline" data-action="booking-plan">${icon('wallet',16)} 扣款预览</button>`:''}
+   <button class="btn btn-outline" data-action="calendar">${icon('calendar',16)} 扣账日历</button>
+   <button class="btn btn-primary" data-action="add-subscription">${icon('plus',16)} 添加订阅</button>`) + demoBanner();
+ const fx = hasForeign() ? ' · 折合 CNY' : '';
+ const summary = `<div class="summary-grid subscription-summary">
+   <div class="summary-card"><span class="stat-icon">${icon('repeat')}</span>
+     <div><small>连续订阅 / 月${recurringConversionNote()}${fx}</small><b class="money">${insightMoney(recurringTotal())}</b></div></div>
+   <div class="summary-card"><span class="stat-icon purple">${icon('calendar')}</span>
+     <div><small>连续订阅 / 年估算${fx}</small><b class="money">${insightMoney(recurringAnnualTotal())}</b></div></div>
+   <button class="summary-card" data-action="booking-plan"><span class="stat-icon orange">${icon('wallet')}</span>
+     <div><small>已启用 ${active} / ${entries.length} 项</small><b>扣款预览 ${icon('right',16)}</b></div>
+   </button></div>`;
+ const filters = subscriptionFilters.map(([value,label,matches])=>{
+  const number = ['upcoming','expired'].includes(value) ? ' · '+entries.filter(matches).length : '';
+  return `<button data-action="filter-subscriptions" data-value="${value}" class="${subscriptionFilter===value?'selected':''}" aria-pressed="${subscriptionFilter===value}">${label}${number}</button>`;
+ }).join('');
+ const tools = `<div class="subscription-tools">
+   <div class="subscription-filters" role="group" aria-label="筛选订阅">${filters}</div>
+   <div class="segmented subscription-view-switch" role="group" aria-label="订阅展示方式">
+    ${[['compact','简约','grid'],['detailed','详细','ledger'],['chart','图表','chart']].map(([view,label,glyph])=>`<button data-action="subscription-view" data-view="${view}" class="${subscriptionView===view?'selected':''}" aria-pressed="${subscriptionView===view}">${icon(glyph,14)}${label}</button>`).join('')}
+   </div>
+   <input type="search" class="subscription-search" id="subscription-search" aria-label="搜索订阅或关联账号" placeholder="搜索订阅、邮箱或账号" value="${esc(subscriptionQuery)}">
+ </div>`;
+ return header + (subscriptionView==='chart'?'':summary) + tools + '<div id="subscription-results">' + subscriptionResults(entries) + '</div>';
+}
+
+function subscriptionResults(entries = state.subscriptions.map(sub => ({sub,status:subscriptionStatus(sub)}))) {
+ const needle = subscriptionQuery.trim().toLowerCase();
+ const matches = subscriptionFilters.find(([value]) => value===subscriptionFilter)?.[2] || subscriptionFilters[0][2];
+ const entriesShown = entries.filter(matches).filter(({sub}) => !needle ||
+   [sub.name, sub.tier, sub.note, ...(sub.linkedAccounts || []).flatMap(a=>[a.value,a.label,subscriptionAccountLabel(a)])]
+    .join(' ').toLowerCase().includes(needle)).sort((a,b)=>(a.status.date||'9999').localeCompare(b.status.date||'9999'));
+ const count = `<p class="subscription-count" role="status">${entries.length?'显示 '+entriesShown.length+' / '+entries.length+' 项 · 按到期或续费日期排序':'添加订阅，记录账号、费用和会员期限。'}
+    ${needle || subscriptionFilter!=='all'?'<button class="text-btn" data-action="clear-subscriptions">清除筛选</button>':''}</p>`;
+ if(subscriptionView==='chart')return count+renderSubscriptionChart({state,visibleIds:entriesShown.map(({sub})=>sub.id),hidden,icon,subIcon,accountLogo});
+ const currentBalances = balances();
+ return count+'<div class="page-grid subscription-grid'+(subscriptionView==='compact'?' is-compact':'')+'">'+entriesShown.map(({sub:s,status})=>{
   if(subscriptionView==='compact')return subscriptionCompact(s,status,currentBalances);
-  const due=nextSubscriptionDue(s,new Date());
-  return '<section class="subscription-card '+(s.active?'':'paused')+'" data-expiry="'+status.tone+'"><div class="subscription-top">'+subIcon(s)+'<div class="subscription-top-actions">'+(!s.active?'<span class="status-pill paused">记账已暂停</span>':'')+'<button class="icon-btn" data-action="edit-subscription" data-id="'+esc(s.id)+'" aria-label="编辑'+esc(s.name)+'">'+icon('edit',16)+'</button></div></div><h3>'+esc(s.name)+'</h3>'+(s.tier?'<span class="membership-tier-badge">'+esc(s.tier)+'</span>':'')+'<div class="money">'+esc(subscriptionMoney(s))+' <small>/ '+subscriptionPeriodLabel(s)+'</small></div>'+expiryBanner(status)+
-  subscriptionPayment(s.accountId,s.amount,{currentBalances})+
+  const due=status.due;
+  return '<section class="subscription-card '+(s.active?'':'paused')+'" data-expiry="'+status.tone+'"><div class="subscription-top">'+subIcon(s)+'<div class="subscription-top-actions">'+(!s.active?'<span class="status-pill paused">记账已暂停</span>':'')+'<button class="icon-btn" data-action="edit-subscription" data-id="'+esc(s.id)+'" aria-label="编辑'+esc(s.name)+'">'+icon('edit',16)+'</button></div></div><h3>'+esc(s.name)+'</h3>'+(s.tier?'<span class="membership-tier-badge">'+esc(s.tier)+'</span>':'')+'<div class="money">'+(hidden?'••••':esc(subscriptionMoney(s)))+' <small>/ '+subscriptionPeriodLabel(s)+'</small></div>'+expiryBanner(status)+
+  (due?subscriptionPayment(s.accountId,s.amount,{currentBalances}):'')+
   '<div class="subscription-logins"><div class="subscription-login-heading">关联登录账号</div><div class="linked-account-list">'+((s.linkedAccounts||[]).length?s.linkedAccounts.map(a=>'<div class="linked-account-item"><span>'+esc(subscriptionAccountLabel(a))+'</span><b>'+esc(a.value)+'</b>'+(a.label?'<small>'+esc(a.label)+'</small>':'')+'</div>').join(''):'<div class="linked-account-empty">尚未关联登录账号</div>')+'</div></div>'+
-  '<div class="subscription-dates"><div class="sub-details"><span>会员到期日</span><b>'+(s.expiresOn?esc(s.expiresOn):'未设置')+'</b></div><div class="sub-details"><span>'+(status.pending?'待扣账':'下一次扣账')+' · 北京时间</span><b>'+(s.active?(due?esc(due+' '+subscriptionTime(s,due)):'已完成'):'已暂停')+'</b></div></div>'+(s.note?'<div class="subscription-note"><span>备注</span><p>'+esc(s.note)+'</p></div>':'')+'<div class="toggle-row"><span>'+(s.recurring?'连续订阅 · 每'+subscriptionPeriodLabel(s)+'自动记账':'单次订阅')+'</span><button class="switch '+(s.active?'on':'')+'" role="switch" aria-checked="'+s.active+'" aria-label="'+(s.active?'暂停':'恢复')+esc(s.name)+'" data-action="toggle-subscription" data-id="'+esc(s.id)+'"></button></div></section>';
+  '<div class="subscription-dates"><div class="sub-details"><span>会员到期日</span><b>'+(s.expiresOn?esc(s.expiresOn):'未设置')+'</b></div><div class="sub-details"><span>'+(status.pending?'待扣账':'下一次扣账')+' · 北京时间</span><b>'+(s.active?(due?esc(due+' '+subscriptionTime(s,due)):'已完成'):'已暂停')+'</b></div></div>'+(s.note?'<div class="subscription-note"><span>备注</span><p>'+esc(s.note)+'</p></div>':'')+'<div class="toggle-row"><span>'+(s.recurring?'连续订阅 · 每'+subscriptionPeriodLabel(s)+'自动记账':'单次订阅')+'</span>'+subscriptionSwitch(s)+'</div></section>';
  }).join('')+'<button class="add-card" data-action="add-subscription">'+icon('plus',26)+'<span>'+(state.subscriptions.length&&!entriesShown.length?'没有匹配的订阅，添加一份':'把下一项喜欢，放进来')+'</span></button></div><div class="callout">'+icon('info',16)+'<span>余额不足的账期会保留待扣，补足后自动处理。连续订阅成功记账后，已填写的会员到期日会按所选扣账周期顺延；未填写时按待扣账时间提示续费。实际付款和续费由订阅平台处理，暂停期间的账期恢复后跳过。</span></div>';
 }
 
 function insights(){
- const m=monthly(), rows=monthRows(), budget=state.settings.monthlyBudget;
+ const rows=monthRows(), m=totals(rows), budget=state.settings.monthlyBudget;
  const pct=budget?Math.round(m.expense/budget*100):0;
  const pace=budgetPace({month,today:today(),budget,expense:m.expense});
  const breakdown = categorySummary(rows, state);
- const colors=['#8d7bcf','#df9c7d','#70a99e','#809ec9','#c19b55'];
+ const colors=['#7661e8','#ed9267','#628bba','#769977','#d2a13d'];
  const categoryRows=breakdown.map(({category:name,amount:value,count,budget:categoryBudget},index)=>{
   const share=m.expense?value/m.expense*100:0;
   const over=categoryBudget&&value>categoryBudget;
@@ -523,22 +891,30 @@ function insights(){
   return `<button type="button" class="category-breakdown-button" data-action="insight-category" data-category="${esc(name)}">
    <span class="category-row-head"><span>${icon(categoryIcon,14)} ${esc(name)} <small class="muted">${count} 笔</small></span><span><b class="money">${insightMoney(value)}</b> <span class="muted money">· ${hidden?'••••':Math.round(share)+'%'}</span></span></span>
    ${categoryBudget?`<span class="small ${over?'over-budget':''}">已用 <span class="money">${insightMoney(value)}</span> / 预算 <span class="money">${insightMoney(categoryBudget)}</span>${over?` · 已超支 <span class="money">${insightMoney(value-categoryBudget)}</span>`:''}</span>`:''}
-   <span class="category-bar ${over?'over-budget':''}"><span style="width:${barPercent}%;background:${over?'var(--danger, #b74836)':colors[index%colors.length]}"></span></span>
+   <span class="category-bar ${over?'over-budget':''}"><span style="width:${hidden?0:barPercent}%;background:${over?'var(--danger, #b74836)':colors[index%colors.length]}"></span></span>
   </button>`;
  }).join('');
  const current=month===today().slice(0,7);
  const days=current?Number(today().slice(8)):new Date(Number(month.slice(0,4)),Number(month.slice(5)),0).getDate();
- const expenses = rows.filter(tx => tx.type === 'expense');
- const largest = expenses.reduce((best, tx) => !best || transactionCnyAmount(tx, state) > transactionCnyAmount(best, state) ? tx : best, null);
- const subscriptionExpense = totals(expenses.filter(tx => tx.subscriptionId)).expense;
+ const valueInCny = createTransactionValuer(state);
+ let largest = null, largestAmount = 0, subscriptionExpense = 0;
+ for (const tx of rows) {
+  if (tx.type !== 'expense') continue;
+  const value = valueInCny(tx);
+  if (!largest || value > largestAmount) {
+   largest = tx;
+   largestAmount = value;
+  }
+  if (tx.subscriptionId) subscriptionExpense += value;
+ }
  const dailyAverage = Number((BigInt(m.expense) + BigInt(Math.floor(days / 2))) / BigInt(days));
- return heading('收支洞察','收入怎么来，花销怎么走，都有迹可循。','',monthControl())+statCards()+`<div class="insights-grid">
+ return heading('收支洞察',addButton())+statCards()+`<div class="insights-grid">
   ${trendPanel()}
   <section class="panel budget-panel ${budget&&m.expense>budget?'over-budget':''}">
    <div class="panel-head"><div><h2>${icon('goal',17)} 月度预算</h2><p>${monthLabel()}</p></div></div>
-   <div class="budget-ring" style="--progress:${Math.min(100,pct)}%"><div class="budget-ring-inner"><b class="money">${hidden?'••••':budget?pct+'%':'—'}</b><small>${budget?'预算已使用':'未设置预算'}</small></div></div>
+   <div class="budget-ring" style="--progress:${hidden?0:Math.min(100,pct)}%"><div class="budget-ring-inner"><b class="money">${hidden?'••••':budget?pct+'%':'—'}</b><small>${budget?'预算已使用':'未设置预算'}</small></div></div>
    ${budgetPaceNote(pace)}
-   <div class="budget-info"><div>月度预算<b class="money">${yuan(budget)}</b></div><div>${!budget?periodLabel()+'支出':m.expense>budget?'已超预算':'剩余预算'}<b class="money">${yuan(Math.abs(budget-m.expense))}</b></div></div>
+   <div class="budget-info"${Math.max(budget,m.expense)>=1e9?' data-wide':''}><div>月度预算<b class="money">${insightMoney(budget)}</b></div><div>${!budget?periodLabel()+'支出':m.expense>budget?'已超预算':'剩余预算'}<b class="money">${insightMoney(Math.abs(budget-m.expense))}</b></div></div>
    <button class="btn btn-soft budget-edit" data-action="budget">调整预算 ${icon('arrow',14)}</button>
   </section>
   ${monthlyTrendPanel()}
@@ -547,21 +923,21 @@ function insights(){
    <div class="setting-row"><div><b>账单数量</b><p>包含收入、支出与账户转账</p></div><b>${rows.length} 笔</b></div>
    <div class="setting-row"><div><b>平均每日支出</b><p>按${current?'本月已过天数':'整月天数'}计算</p></div><b class="money">${insightMoney(dailyAverage)}</b></div>
    <div class="setting-row"><div><b>结余占收入</b><p>收入扣除支出后的比例</p></div><b class="money">${hidden?'••••':m.income?Math.round((m.income-m.expense)/m.income*100)+'%':'暂无收入'}</b></div>
-   ${largest ? `<button type="button" class="setting-row insight-largest" data-action="edit-transaction" data-id="${esc(largest.id)}"><span><b>最大单笔支出</b><span class="insight-summary-note">${esc(largest.title)}</span></span><span><b class="money">${insightMoney(transactionCnyAmount(largest,state))}</b> ${icon('right',14)}</span></button>` : '<div class="setting-row"><div><b>最大单笔支出</b></div><span class="muted">暂无支出</span></div>'}
+   ${largest ? `<button type="button" class="setting-row insight-largest" data-action="edit-transaction" data-id="${esc(largest.id)}"><span><b>最大单笔支出</b><span class="insight-summary-note">${esc(largest.title)}</span></span><span><b class="money">${insightMoney(largestAmount)}</b> ${icon('right',14)}</span></button>` : '<div class="setting-row"><div><b>最大单笔支出</b></div><span class="muted">暂无支出</span></div>'}
    <div class="setting-row"><div><b>订阅自动记账占比</b><p>订阅关联支出占总支出</p></div><b class="money">${hidden?'••••':m.expense?(subscriptionExpense/m.expense*100).toFixed(1)+'%':'暂无支出'}</b></div>
   </section>
  </div>`;
 }
-function goals(){return heading('想要的生活，一点点靠近。','为一趟旅行、一份礼物、一个新开始，存一点期待。','SMALL STEPS. BIG DREAMS.',`<button class="btn btn-primary" data-action="add-goal">${icon('plus',16)} 新建心愿</button>`)+`<div class="goals-grid">${state.goals.map(goalCard).join('')}<button class="add-card" data-action="add-goal">${icon('goal',30)}<span>下一个心愿，是什么？</span></button></div><div class="callout">${icon('info',16)}<span>心愿金额用于记录储蓄进度，不会重复增加总资产或生成收支。实际资金流动请在「收支账单」中记账或转账。</span></div>`}
+function goals(){return heading('心愿储蓄',`<button class="btn btn-primary" data-action="add-goal">${icon('plus',16)} 新建心愿</button>`)+`<div class="goals-grid">${state.goals.map(goalCard).join('')}<button class="add-card" data-action="add-goal">${icon('goal',30)}<span>下一个心愿，是什么？</span></button></div><div class="callout">${icon('info',16)}<span>心愿金额用于记录储蓄进度，不会重复增加总资产或生成收支。实际资金流动请在「收支账单」中记账或转账。</span></div>`}
 function settings(){
- return heading('账本设置','照顾好你的数据，也照顾好你的使用习惯。')+`<div class="settings-grid">
+ return heading('账本设置')+`<div class="settings-grid">
  ${desktop?desktopUpdateSettings():''}
  <section class="panel"><div class="panel-head"><h2>${icon('settings',17)} 账本偏好</h2></div>
-  <div class="setting-row"><div><b>月度生活预算</b><p>给每个月的花销一点计划</p></div><button class="btn btn-soft btn-sm money" data-action="budget">${yuan(state.settings.monthlyBudget)}</button></div>
+  <div class="setting-row"><div><b>月度生活预算</b><p>给每个月的花销一点计划</p></div><button class="btn btn-soft btn-sm money" data-action="budget">${insightMoney(state.settings.monthlyBudget)}</button></div>
   <div class="setting-row"><div><b>自定义分类</b><p>管理支出和收入分类，历史账单保留原分类</p></div><button class="btn btn-soft btn-sm" data-action="custom-categories">管理分类</button></div>
   <div class="setting-row"><div><b>金额隐私</b><p>隐藏浏览金额；编辑时正常显示</p></div><button class="switch ${hidden?'on':''}" role="switch" aria-checked="${hidden}" aria-label="隐藏金额" data-action="privacy"></button></div>
   <div class="setting-row"><div><b>汇总币种</b><p>外币按账户汇率折算，账户保留原币</p></div><span class="category-tag">CNY ¥</span></div>
-  <div class="setting-row"><div><b>快捷记账</b><p>按 N 记一笔，Esc 关闭弹窗</p></div><span class="keycap">N</span></div>
+  <div class="setting-row"><div><b>快捷记账</b><p>按 N 记一笔，Ctrl + K 搜索，Esc 关闭弹窗</p></div><span class="keycap">N</span></div>
  </section>
  <section class="panel"><div class="panel-head"><h2>${icon('shield',17)} 备份与恢复</h2></div>
   <div class="setting-row"><div><b>导出完整备份</b><p>含账户、收支、订阅和储蓄目标</p></div><button class="btn btn-outline btn-sm" data-action="export">${icon('download',14)} 导出</button></div>
@@ -575,9 +951,102 @@ function settings(){
  <section class="panel runtime-panel" style="grid-column:1/-1"><div class="panel-head"><h2>${icon('shield',17)} 本地数据</h2><span class="category-tag"><span class="live-dot"></span>本机运行中</span></div><p class="runtime-summary">${state.accounts.length} 个账户 <span>·</span> ${state.transactions.length} 笔账单 <span>·</span> ${state.subscriptions.length} 项订阅</p><details class="runtime-details"><summary>查看数据位置与运行说明</summary><div class="data-status">数据保存于 <b>${desktopInfo?esc(desktopInfo.dataDirectory+'\\ledger.json'):'项目目录 / data / ledger.json'}</b><br>账本修订 <b>${state.revision}</b><br>${desktop?'关闭窗口默认收起到系统托盘，后台继续记录到期订阅。完全退出或关闭电脑后，下次打开自动补记。':'关闭网页后，本地后台仍可记录到期订阅。关闭电脑或后台进程后，下次启动会自动补记。'}<br>账本保存在本机，可主动扫码与安卓手机进行局域网加密同步。公开参考汇率与应用更新需要联网；账本不会上传到云端。</div></details></section>
  </div>`;
 }
-function render(){if(!state)return;renderedDay=today();renderedHour=beijingDateTime().hour;if(accountFilter&&!state.accounts.some(a=>a.id===accountFilter))accountFilter='';document.body.classList.toggle('amounts-hidden',hidden);$('#app').innerHTML=shell(({overview,transactions,accounts,subscriptions,insights,goals,settings}[page]||overview)());document.title=`${navItems.find(x=>x[0]===page)?.[2]||'账本设置'} · MONEY LAB`}
-function navigate(next){page=next;menuOpen=false;location.hash=next;render();window.scrollTo(0,0)}
-function modal(title,subtitle,body,wide=false){iconSelects?.close();mobileSync?.onModalClosed();modalFocus=document.activeElement;$('#modal-root').innerHTML=`<div class="modal-overlay"><section class="modal ${wide?'wide':''}" role="dialog" aria-modal="true" aria-labelledby="modal-title"><header class="modal-head"><div><h2 id="modal-title">${title}</h2><p>${subtitle}</p></div><button class="icon-btn" data-action="close-modal" aria-label="关闭">${icon('close',16)}</button></header><div class="modal-body">${body}</div></section></div>`;document.body.style.overflow='hidden';refreshFormVisuals();setTimeout(()=>($('.modal [autofocus]')||$('.modal input')||$('.modal button'))?.focus(),40)}
+function render({keepBillPage = false} = {}) {
+ if (!state) return;
+ const billPage = keepBillPage ? Number($('.transaction-panel')?.dataset.billPage) || 1 : 1;
+ const clock = beijingDateTime();
+ renderedDay = clock.date;
+ renderedHour = clock.hour;
+ if (accountFilter && !accountById(accountFilter)) accountFilter = '';
+ const views = { overview, transactions: () => transactions(billPage), accounts, subscriptions, insights, goals, settings };
+ document.body.classList.toggle('amounts-hidden',hidden);
+ $('#app').innerHTML = shell(views[page]());
+ document.title = `${navItems.find(([id])=>id===page)[2]} · MONEY LAB`;
+}
+function navigate(next) {
+ if(!navItems.some(([key])=>key===next)) return;
+ if($('.modal')) closeModal();
+ page = next;
+ if(location.hash.slice(1)!==next) location.hash=next;
+ render();
+ window.scrollTo(0,0);
+}
+
+function newEntry() {
+ if(page !== 'transactions') return transactionModal();
+ const preset = {};
+ if (dateFilter && dateFilter <= today()) preset.date = dateFilter;
+ if (accountFilter && accountById(accountFilter)) preset.accountId = accountFilter;
+ transactionModal(undefined, filter === 'all' ? 'expense' : filter, preset);
+}
+
+function billCalendar(value = month) {
+ const days = dailySeries(state,value,today());
+ const offset = (new Date(value+'-01T12:00:00Z').getUTCDay()+6)%7;
+ const weekdays = [...'一二三四五六日'].map(day=>`<span>${day}</span>`).join('');
+ // Keep the full, unrounded amount on the accessible button label and in the day detail.
+ const compact = cents => {
+  if (cents >= 1e10) return (cents/1e10).toFixed(2)+'亿';
+  if (cents >= 1e6) return (cents/1e6).toFixed(2)+'万';
+  return amount(cents);
+ };
+ const cells = days.map(({date,income,expense,count,future},i)=>{
+  const detail = hidden ? '' : `${income?' 收入 '+yuan(income):''}${expense?' 支出 '+yuan(expense):''}`;
+  return `<button class="bill-date${date===today()?' is-today':''}" data-action="${count?'insight-day':'record-date'}" data-date="${date}"
+     aria-label="${date} ${count?count+' 笔'+detail:future?'尚未到来':'补记账单'}" ${future?'disabled':''} ${i===0?`style="grid-column:${offset+1}"`:''}>
+     <b>${i+1}</b>${count ? `<small>${count} 笔</small>` : future?'':icon('plus',13)}
+     ${income?`<span class="positive">${hidden?'••••':'+'+compact(income)}</span>`:''}
+     ${expense?`<span class="negative">${hidden?'••••':'−'+compact(expense)}</span>`:''}
+   </button>`;
+ }).join('');
+ modal('收支日历','点击有账单的日期查看明细，选择空白日期补记。',`<div class="bill-calendar">${monthControl(value)}<div class="bill-grid">${weekdays}${cells}</div></div>`,true);
+}
+
+function showFinder() {
+ modal('搜索账本','按名称或日期查找账单、账户、订阅、心愿和功能。',`
+   <input type="search" id="finder" placeholder="试试「午餐」「预算」「同步」" aria-label="搜索账本和功能" autocomplete="off" autofocus>
+   <div id="finder-results"></div>`);
+ const field = $('#finder'), results = $('#finder-results');
+ const update = () => {
+  const matches = findEntries(state,navItems,field.value,hidden);
+  results.innerHTML = matches.map(item => `<button type="button" ${item.page?`data-page="${item.page}"`:`data-action="${item.action}"`} ${item.id?`data-id="${esc(item.id)}"`:''}>
+    ${icon(item.glyph,18)}<span>${esc(item.name)}</span><small>${esc(item.detail)}</small>${icon('right',14)}</button>`).join('') || '<p class="muted">没有匹配项，请换个关键词。</p>';
+ };
+ field.addEventListener('input',update);
+ $('.modal').addEventListener('keydown',event=>{
+  if(event.isComposing) return;
+  const buttons = [...results.querySelectorAll('button')];
+  const index = buttons.indexOf(event.target);
+  if(event.key==='Enter'&&event.target===field) {
+   event.preventDefault();
+   buttons[0]?.click();
+  } else if (event.key==='ArrowDown'||event.key==='ArrowUp') {
+   event.preventDefault();
+   (buttons[index+(event.key==='ArrowDown'?1:-1)] || field).focus();
+  }
+ });
+ update();
+}
+function modal(title,subtitle,body,wide=false) {
+ iconSelects?.close();
+ mobileSync?.onModalClosed();
+ if(!$('.modal'))modalFocus=document.activeElement;
+ $('#modal-root').innerHTML=`<div class="modal-overlay">
+   <section class="modal ${wide?'wide':''}" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+     <header class="modal-head"><div><h2 id="modal-title">${title}</h2><p>${subtitle}</p></div>
+       <button class="icon-btn" data-action="close-modal" aria-label="关闭">${icon('close',16)}</button>
+     </header><div class="modal-body">${body}</div>
+   </section>
+ </div>`;
+ document.body.style.overflow='hidden';
+ refreshFormVisuals();
+ const dialog=$('.modal');
+ requestAnimationFrame(()=>{
+  if(!dialog.isConnected || dialog.contains(document.activeElement))return;
+  const focus = $('[autofocus]',dialog) || $('input:not([type="hidden"]):enabled',dialog) || $('button:enabled',dialog);
+  focus?.focus({preventScroll:true});
+ });
+}
 function closeModal(){
  iconSelects?.close();
  if(busy)return;
@@ -592,7 +1061,15 @@ function closeModal(){
   }
   updateUI?.flushPrompt();
  });
- mobileSync?.onModalClosed();$('#modal-root').innerHTML='';document.body.style.overflow='';if(ratesDeferredRender){ratesDeferredRender=false;render()}modalFocus?.focus?.();
+ mobileSync?.onModalClosed();
+ $('#modal-root').innerHTML='';
+ document.body.style.overflow='';
+ if (deferredLedger && deferredLedger.revision >= state.revision) {
+  state = deferredLedger;
+  ratesDeferredRender = true;
+ }
+ deferredLedger = null;
+ if(ratesDeferredRender){ratesDeferredRender=false;render({keepBillPage:true})}
 }
 function footer(save='保存',remove){return `<div class="form-error" role="alert"></div><div class="modal-footer">${remove?`<button type="button" class="btn btn-danger btn-sm delete-btn" data-action="${remove.action}" data-id="${remove.id}">${icon('trash',14)} 删除</button>`:''}<button type="button" class="btn btn-outline" data-action="close-modal">取消</button><button class="btn btn-primary" type="submit">${icon('check',15)} ${save}</button></div>`}
 function field(label,name,value='',type='text',extra='',full=false){return `<div class="field ${full?'full':''}"><label for="field-${name}">${label}</label><input id="field-${name}" name="${name}" type="${type}" value="${esc(value)}" ${extra}></div>`}
@@ -868,6 +1345,17 @@ function syncTransactionShortcuts(form = $('#transaction-form')) {
   }
 }
 
+// Open an unsaved draft. Do not carry subscription or phone capture metadata
+// into a new manual entry, or reuse a historical rate for a new transaction.
+function repeatEntry(id) {
+ const tx = state.transactions.find(item => item.id === id);
+ if (!tx) return;
+ transactionModal(undefined, tx.type, {
+   title: tx.title, accountId: tx.accountId, toAccountId: tx.toAccountId,
+   category: tx.category, amount: tx.amount, toAmount: tx.toAmount,
+ });
+}
+
 function transactionModal(id, type, preset = {}) {
   if (!ensureAccount()) return;
   const tx = state.transactions.find(item => item.id === id);
@@ -878,9 +1366,7 @@ function transactionModal(id, type, preset = {}) {
   }
   const defaults = tx ? {} : { ...transactionDefaults(type), ...preset };
   const cats = categoryOptions(state, type);
-  for (const category of [...state.transactions.filter(item => item.type === type).map(item => item.category), defaults.category]) {
-    if (category && !cats.includes(category)) cats.push(category);
-  }
+  if (defaults.category && !cats.includes(defaults.category)) cats.push(defaults.category);
   const category = tx?.type === type ? tx.category : defaults.category || cats[0];
   const from = tx?.accountId || (accountById(defaults.accountId) ? defaults.accountId : state.accounts[0].id);
   const requestedTo = tx?.toAccountId || defaults.toAccountId;
@@ -893,28 +1379,27 @@ function transactionModal(id, type, preset = {}) {
     <div class="modal-footer transaction-footer">
       <button type="button" class="btn btn-outline" data-action="close-modal">取消</button>
       <button class="btn btn-primary" type="submit">${icon('check',15)} ${type === 'transfer' ? '确认转移' : '记好了'}</button>
-      <button class="btn btn-outline" type="submit" name="saveMode" value="again">保存并再记一笔</button>
+      <button class="btn btn-outline" type="submit" name="saveMode" value="again" title="在金额或事项框中按 Ctrl + Enter">保存并再记一笔</button>
     </div>`;
-  modal(tx ? '编辑这笔记录' : type === 'transfer' ? '转移资产' : '记下这一刻', type === 'transfer' ? '跨币种时，分别记录转出和实际到账金额。' : '金额使用所选账户的币种。', `
+  modal(tx ? '编辑这笔记录' : defaults.amount ? '再记一笔' : type === 'transfer' ? '转移资产' : '记一笔', type === 'transfer' ? '跨币种时，分别记录转出和实际到账金额。' : '金额使用所选账户的币种。', `
     <form id="transaction-form" data-id="${esc(id || '')}" data-type="${esc(type)}" data-account-id="${esc(from)}" data-currency="${code}" data-to-currency="${toCode}" data-default-category="${esc(category)}">
       <div class="segmented">${[['expense','支出'],['income','收入'],['transfer','转移资产']].map(([value,label]) => `<button type="button" data-action="transaction-type" data-type="${value}" data-id="${esc(id || '')}" class="${type === value ? 'selected' : ''}">${label}</button>`).join('')}</div>
       <div class="form-grid">
-        ${type === 'transfer' ? selectField('转出账户','accountId',transferOptions,from) + selectField('转入账户','toAccountId',transferOptions.filter(option => option[0] !== from),to) + '<div class="transfer-route field full" id="transfer-preview"></div>' : transactionShortcutField('记账账户','accountId',accountOptions(),from,type)}
-        <div class="field full"><label for="field-amount">${type === 'transfer' ? '转出' : '本次'}金额（${code}）</label><input class="amount-input" id="field-amount" name="amount" inputmode="decimal" value="${tx ? amountInput(tx.amount,tx.currency || code) : ''}" required autofocus></div>
-        ${type === 'transfer' ? `<div class="field full transfer-receive-field" id="transfer-receive-field"><label for="field-toAmount">实际到账金额（${toCode}）</label><input id="field-toAmount" name="toAmount" inputmode="decimal" value="${tx?.toAmount ? amountInput(tx.toAmount,tx.toCurrency || toCode) : ''}"><p class="hint">按转入账户币种填写，包含兑换或手续费后实际到账的金额。</p></div>` : ''}
-        <div class="field full" id="transaction-rate-field"><label for="field-cnyRate">本笔折算汇率</label><input id="field-cnyRate" name="cnyRate" inputmode="decimal" maxlength="30" value="${esc(tx?.cnyRate || currencyRate(fromAccount))}"><p class="hint">随这笔记录保存，今后调整账户汇率不会改写历史收支。</p></div>
-        ${field(type === 'transfer' ? '转移说明 · 可不填' : '这笔钱的故事 · 可不填','title',tx?.title || defaults.title || '', 'text', `maxlength="120" list="transaction-titles" placeholder="${type === 'transfer' ? '不填则用账户间转移' : '不填则用分类名'}"`,true)}
-        <datalist id="transaction-titles">${suggestions.map(item => `<option value="${esc(item.title)}"></option>`).join('')}</datalist>
-        ${type === 'transfer' ? '' : transactionShortcutField('收支分类','category',cats,category,type)}
-        <div class="field full">
+        <div class="field entry-amount"><label for="field-amount">${type === 'transfer' ? '转出' : '本次'}金额（${code}）</label><input class="amount-input" id="field-amount" name="amount" inputmode="decimal" value="${tx ? amountInput(tx.amount,tx.currency || code) : defaults.amount ? amountInput(defaults.amount,code) : ''}" required autofocus></div>
+        <div class="field entry-date">
           <label for="field-date">发生日期</label>
           <div class="transaction-date-actions"><input id="field-date" name="date" type="date" value="${esc(tx?.date || defaults.date || today())}" required max="${today()}" min="1900-01-01"><button type="button" class="text-btn" data-transaction-date="today">今天</button><button type="button" class="text-btn" data-transaction-date="yesterday">昨天</button></div>
         </div>
-        <div class="field full"><label for="field-note">备注 · 可不填</label><textarea id="field-note" name="note" maxlength="2000" placeholder="记住这一笔背后的事">${esc(tx?.note || '')}</textarea></div>
+        ${type === 'transfer' ? selectField('转出账户','accountId',transferOptions,from) + selectField('转入账户','toAccountId',transferOptions.filter(option => option[0] !== from),to) + '<div class="transfer-route field full" id="transfer-preview"></div>' : transactionShortcutField('记账账户','accountId',accountOptions(),from,type)}
+        ${type === 'transfer' ? `<div class="field full transfer-receive-field" id="transfer-receive-field"><label for="field-toAmount">实际到账金额（${toCode}）</label><input id="field-toAmount" name="toAmount" inputmode="decimal" value="${tx?.toAmount ? amountInput(tx.toAmount,tx.toCurrency || toCode) : defaults.toAmount ? amountInput(defaults.toAmount,toCode) : ''}"><p class="hint">按转入账户币种填写，包含兑换或手续费后实际到账的金额。</p></div>` : ''}
+        <div class="field full" id="transaction-rate-field"><label for="field-cnyRate">本笔折算汇率</label><input id="field-cnyRate" name="cnyRate" inputmode="decimal" maxlength="30" value="${esc(tx?.cnyRate || currencyRate(fromAccount))}"><p class="hint">随这笔记录保存，今后调整账户汇率不会改写历史收支。</p></div>
+        ${field(type === 'transfer' ? '转移说明 · 可不填' : '事项 · 可不填','title',tx?.title || defaults.title || '', 'text', `maxlength="120" list="transaction-titles" placeholder="${type === 'transfer' ? '不填则用账户间转移' : '不填则用分类名'}"`,true)}
+        <datalist id="transaction-titles">${suggestions.map(item => `<option value="${esc(item.title)}"></option>`).join('')}</datalist>
+        ${type === 'transfer' ? '' : transactionShortcutField('收支分类','category',cats,category,type)}
+        <details class="transaction-note"${tx?.note?' open':''}><summary>备注</summary><textarea id="field-note" name="note" maxlength="2000" placeholder="添加备注" aria-label="备注">${esc(tx?.note || '')}</textarea></details>
       </div>
-      ${formFooter}
-      ${tx ? '' : '<p class="kbd-note">金额或标题输入框中按 Ctrl + Enter，保存并再记一笔。</p>'}
-      <p class="kbd-note">${icon('shield',11)} ${type === 'transfer' ? '仅调整账本余额，不计入收入支出，也不发起真实转账。' : '原币记账，收支汇总按本笔汇率折合人民币。'}</p>
+      ${type==='transfer'?'<p class="kbd-note">转账仅调整账本余额，不发起真实转账。</p>':''}
+      <div class="entry-save">${formFooter}</div>
     </form>`);
   updateTransferPreview();
   refreshFormVisuals();
@@ -1070,8 +1555,8 @@ function customCategoriesModal(){
  modal('自定义分类','删除分类保留历史账单，并移除该分类预算。',`<div class="form-error" role="alert"></div>${[['expense','支出'],['income','收入']].map(([type,label])=>`<section><h3>${label}分类 <small>${custom[type].length} / 30</small></h3>${custom[type].map(name=>`<div class="setting-row"><span>${esc(name)}</span><button type="button" class="btn btn-soft btn-sm" data-action="delete-custom-category" data-type="${type}" data-category="${esc(name)}" aria-label="删除${esc(name)}分类">删除</button></div>`).join('')}<form id="custom-category-${type}" data-type="${type}"><div class="form-grid">${field('新增'+label+'分类','category-'+type,'','text','required maxlength="50"',true)}</div><div class="modal-footer"><button type="submit" class="btn btn-primary" ${custom[type].length>=30?'disabled':''}>新增${label}分类</button></div></form></section>`).join('')}<div class="modal-footer"><button type="button" class="btn btn-outline" data-action="close-modal">完成</button></div>`);
 }
 function confirmModal(title,copy,action){modal(title,'每一步，都由你决定。',`<p class="confirm-copy">${copy}</p><div class="form-error" role="alert"></div><div class="modal-footer"><button class="btn btn-outline" data-action="close-modal">再想想</button><button class="btn btn-dark" id="confirm-action">确认继续 ${icon('right',14)}</button></div>`);$('#confirm-action').onclick=async()=>{const b=$('#confirm-action');b.disabled=true;try{await action();if(b.isConnected)b.disabled=false}catch(e){formError(e.message);b.disabled=false}}}
-function calendarModal(){
- const [y,m]=month.split('-').map(Number);
+function calendarModal(calendarMonth = month){
+ const [y,m]=calendarMonth.split('-').map(Number);
  const days=new Date(y,m,0).getDate(), offset=(new Date(y,m-1,1).getDay()+6)%7;
  const bills={};
  for(const sub of state.subscriptions){
@@ -1083,7 +1568,7 @@ function calendarModal(){
   (bills[Number(due.slice(8))]??=[]).push(sub);
  }
  const cells=Array.from({length:days},(_,i)=>{
-  const date=`${month}-${String(i+1).padStart(2,'0')}`;
+  const date=`${calendarMonth}-${String(i+1).padStart(2,'0')}`;
   const entries=(bills[i+1]||[]).slice().sort((a,b)=>subscriptionDueHour(a,date)-subscriptionDueHour(b,date)).map(sub=>{
    const price=hidden?'':subscriptionMoney(sub);
    return `<button class="calendar-amount" data-action="edit-subscription" data-id="${esc(sub.id)}" title="${esc(sub.name+' · '+subscriptionTime(sub,date)+' 北京时间 · '+(sub.recurring?'每'+subscriptionPeriodLabel(sub):'单次')+(price?' · '+price:''))}"><span>${subscriptionTime(sub,date)} ${esc(sub.name)}</span>${price?`<small class="money">${esc(price)} / ${subscriptionPeriodLabel(sub)}</small>`:''}</button>`;
@@ -1091,7 +1576,7 @@ function calendarModal(){
   return `<div class="calendar-day ${date===beijingDateTime().date?'today':''}"><span>${i+1}</span>${entries}</div>`;
  }).join('');
  const weekdays=['一','二','三','四','五','六','日'].map(day=>`<div class="calendar-weekday">${day}</div>`).join('');
- modal('订阅日历',`${monthLabel()} · 北京时间（UTC+8）· 已启用订阅的记账安排`,`<div class="page-tools">${monthControl()}<span class="small muted">${Object.values(bills).flat().length} 项扣账计划</span></div><div class="calendar">${weekdays}${'<div class="calendar-day blank"></div>'.repeat(offset)}${cells}</div>`,true);
+ modal('订阅日历','北京时间（UTC+8）· 已启用订阅的记账安排',`<div class="page-tools">${monthControl(calendarMonth)}<span class="small muted">${Object.values(bills).flat().length} 项扣账计划</span></div><div class="calendar">${weekdays}${'<div class="calendar-day blank"></div>'.repeat(offset)}${cells}</div>`,true);
 }
 async function download(name,content,type){if(desktop)return(await desktop.saveExport(name,content)).saved;const url=URL.createObjectURL(new Blob([content],{type}));const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);return true;}
 async function exportCsv(){
@@ -1109,6 +1594,7 @@ async function undoDeletion(deletion, deadline) {
     if (busy) throw new Error('正在保存其他修改，请稍后重试');
     const latest = await api('/api/state');
     if (busy) throw new Error('正在保存其他修改，请稍后重试');
+    if ($('.modal')) throw new Error('请先关闭当前窗口，已保留填写内容');
     if (latest.revision > state.revision) state = latest;
     const next = restoreDeletion(state, deletion);
     if (!await commit(next,'已撤销删除')) toast(`撤销失败：${commit.lastError||'账本已更新，请检查后重试'}`);
@@ -1133,9 +1619,61 @@ async function deleteItem(kind,id) {
   });
 }
 
-document.addEventListener('click',async e=>{const target=e.target.closest('button,[data-page]');if(!target)return;if(target.dataset.page){navigate(target.dataset.page);return}if(target.dataset.filter){filter=target.dataset.filter;render();return}const a=target.dataset.action,id=target.dataset.id;if(!a)return;try{switch(a){case'check-updates':await updateUI?.check();break;case'download-update':await updateUI?.download();break;case'cancel-update':await updateUI?.cancel();break;case'install-update':await updateUI?.install();break;case'mobile-sync':await mobileSync.open();break;case'retry':location.reload();break;case'refresh-rates':await refreshRates({announce:true});break;case'menu':menuOpen=!menuOpen;render();break;case'close-modal':closeModal();break;case'add-transaction':transactionModal();break;case'add-expense':transactionModal(undefined,'expense');break;case'add-income':transactionModal(undefined,'income');break;case'frequent-expense':openFrequentExpense(target.dataset.title);break;case'add-transfer':transactionModal(undefined,'transfer');break;case'view-all-transactions':clearTransactionFilters();navigate('transactions');break;case'view-income':clearTransactionFilters();filter='income';navigate('transactions');break;case'view-expense':clearTransactionFilters();filter='expense';navigate('transactions');break;case'edit-transaction':transactionModal(id);break;case'transaction-type':{
+document.addEventListener('click',async e=>{
+ const target=e.target.closest('button,[data-page]');
+ if(!target || busy)return;
+ if(target.dataset.page){navigate(target.dataset.page);return}
+ if(target.dataset.filter){filter=target.dataset.filter;render();return}
+ const a=target.dataset.action,id=target.dataset.id;
+ if(!a)return;
+ if (target.closest('#finder-results')) {
+  if (a==='find-bills') {
+   const text=$('#finder').value.trim();
+   clearTransactionFilters();
+   query=text;
+   navigate('transactions');
+   return;
+  }
+  closeModal();
+ }
+ try{switch(a){
+ case'quick-find':showFinder();break;
+ case'start-account':{
+  if(!accountPresets.some(p=>p.id===id))break;
+  accountModal();
+  chooseAccountPreset(id);
+  if(['cash','alipay','wechat'].includes(id))$('#field-openingBalance')?.focus();
+  break;
+ }
+ case'repeat-entry':repeatEntry(id);break;
+ case'balance-details':{
+  if(!state.accounts.length){accountModal();break}
+  const snapshot=getBalanceSnapshot(state,today());
+  modal('账户余额','按今日余额统计，正余额占比不包含负债。',`${accountAllocation(snapshot.cnyBalances)}
+   <div class="balance-list">${state.accounts.map(account=>`<button data-action="account-transactions" data-id="${esc(account.id)}">
+     ${accountLogo(account)}<span>${esc(accountLabel(account))}</span>
+     <b class="money">${hidden?'••••':esc(formatMoney(snapshot.balances[account.id],accountCurrency(account)))}</b>${icon('right',14)}
+    </button>`).join('')}</div><div class="modal-footer"><button class="btn btn-outline" data-page="accounts">管理账户</button><button class="btn btn-primary" data-action="add-account">添加账户</button></div>`);
+  break;
+ }
+ case'booking-plan':showBookingPlan(Number(target.dataset.days)||30);break;
+ case'bill-days':billCalendar();break;
+ case'bill-page':
+  $('#bill-results').innerHTML=transactionResults(Number(target.dataset.number));
+  $('.page-tools').scrollIntoView({block:'start'});
+  $('.transaction-panel [data-action="edit-transaction"]')?.focus({preventScroll:true});
+  break;
+ case'record-date':transactionModal(undefined,'expense',{date:target.dataset.date});break;
+ case'plot-mode':{
+  cumulative=target.dataset.mode==='1';
+  $('.spending-panel').outerHTML=spendingPanel();
+  $('.spending-panel [aria-pressed="true"]').focus({preventScroll:true});
+  break;
+ }
+ case'mobile-sync':await mobileSync.open();break;case'retry':await refresh();break;case'refresh-rates':await refreshRates({announce:true});break;case'close-modal':closeModal();break;case'add-transaction':newEntry();break;case'add-expense':transactionModal(undefined,'expense');break;case'add-income':transactionModal(undefined,'income');break;case'frequent-expense':openFrequentExpense(target.dataset.title);break;case'add-transfer':transactionModal(undefined,'transfer');break;case'view-all-transactions':clearTransactionFilters();navigate('transactions');break;case'view-income':clearTransactionFilters();filter='income';navigate('transactions');break;case'view-expense':clearTransactionFilters();filter='expense';navigate('transactions');break;case'edit-transaction':transactionModal(id);break;case'transaction-type':{
  const previousForm=$('#transaction-form');
  if(previousForm.dataset.type===target.dataset.type)break;
+ if(target.dataset.type==='transfer'&&state.accounts.length<2){formError('转账需要至少两个账户。请先在我的资产里添加账户。');break;}
  const draft=new FormData(previousForm),transferTarget=String(draft.get('toAccountId')||previousForm.dataset.transferTarget||''),toAmount=String(draft.get('toAmount')||previousForm.dataset.transferAmount||''),toCode=previousForm.dataset.toCurrency||'',code=previousForm.dataset.currency,rate=previousForm.elements.cnyRate.value;
  transactionModal(id,target.dataset.type);const nextForm=$('#transaction-form');if(!nextForm)break;
  if(id){nextForm.elements.accountId.value=draft.get('accountId');nextForm.dataset.accountId=draft.get('accountId');nextForm.dataset.currency=code;nextForm.elements.cnyRate.value=rate;}nextForm.dataset.toCurrency=toCode;
@@ -1143,21 +1681,34 @@ document.addEventListener('click',async e=>{const target=e.target.closest('butto
  for(const key of ['amount','title','date','note']){if(nextForm.elements[key]&&draft.has(key))nextForm.elements[key].value=key==='amount'&&!sameCurrency?'':draft.get(key);}
  nextForm.dataset.transferTarget=transferTarget;nextForm.dataset.transferAmount=sameCurrency?toAmount:'';
  updateTransferPreview(transferTarget);if(nextForm.elements.toAmount&&sameCurrency&&nextForm.dataset.toCurrency===toCode)nextForm.elements.toAmount.value=toAmount;
+ if(nextForm.elements.note?.value)nextForm.querySelector('.transaction-note').open=true;
  syncTransactionShortcuts(nextForm);
  break;}case'add-account':accountModal();break;
  case'add-bank-account':if(bankById(target.dataset.bankId))accountModal(undefined,target.dataset.bankId);break;
  case'toggle-bank':{const bankId=target.dataset.bankId;if(!bankById(bankId))break;if(expandedBanks.has(bankId))expandedBanks.delete(bankId);else{expandedBanks.add(bankId);dealBank=bankId;}render();dealBank='';document.querySelector('[data-action="toggle-bank"][data-bank-id="'+bankId+'"]').focus({preventScroll:true});break;}
  case'toggle-all-banks':{const bankIds=[...document.querySelectorAll('.bank-group[data-bank-id]')].map(group=>group.dataset.bankId);if(bankIds.every(bankId=>expandedBanks.has(bankId)))expandedBanks.clear();else bankIds.forEach(bankId=>expandedBanks.add(bankId));render();document.querySelector('[data-action="toggle-all-banks"]').focus({preventScroll:true});break;}
  case'accounts-view':{if(!['banks','cards'].includes(target.dataset.view))break;accountView=target.dataset.view;render();document.querySelector('[data-action="accounts-view"][data-view="'+accountView+'"]').focus({preventScroll:true});break;}
- case'subscription-view':{if(!['detailed','compact','chart'].includes(target.dataset.view))break;subscriptionView=target.dataset.view;render();document.querySelector('[data-action="subscription-view"][data-view="'+subscriptionView+'"]').focus({preventScroll:true});void desktop?.setSubscriptionView(subscriptionView).catch(()=>{});break;}
- case'choose-account':chooseAccountPreset(id);break;case'choose-bank':chooseBank(id);break;case'edit-account':accountModal(id);break;case'add-subscription':subscriptionModal();break;case'choose-service':chooseSubscriptionService(id);break;case'edit-subscription':subscriptionModal(id);break;case'toggle-subscription':{const s=state.subscriptions.find(x=>x.id===id);await commit(setSubscriptionActive(state,id,!s.active,new Date()),s.active?'已暂停订阅自动记账':'已恢复订阅自动记账');break}case'goal-deposit':goalDepositModal(id);break;
+ case'subscription-view':{if(!['detailed','compact','chart'].includes(target.dataset.view))break;subscriptionView=target.dataset.view;render();document.querySelector('[data-action="subscription-view"][data-view="'+subscriptionView+'"]').focus({preventScroll:true});if(desktop)void desktop.setSubscriptionView(subscriptionView).catch(()=>{toast('订阅视图偏好未保存')});
+ else try{localStorage.setItem('moneylab-subscription-view',subscriptionView)}catch{}
+ break;}
+ case'choose-account':chooseAccountPreset(id);break;case'choose-bank':chooseBank(id);break;case'edit-account':accountModal(id);break;case'add-subscription':subscriptionModal();break;case'choose-service':chooseSubscriptionService(id);break;case'edit-subscription':subscriptionModal(id);break;
+ case'toggle-subscription': {
+  const subscription = state.subscriptions.find(item => item.id === id);
+  if (!subscription) break;
+  const active = !subscription.active;
+  const next = setSubscriptionActive(state, id, active, new Date());
+  const saved = await commit(next, active ? '已恢复订阅自动记账' : '已暂停订阅自动记账');
+  if (saved) $(`[data-action="toggle-subscription"][data-id="${CSS.escape(id)}"]`)?.focus({preventScroll:true});
+  break;
+ }
+ case'goal-deposit':goalDepositModal(id);break;
  case'goal-deposit-mode':{
   const value=$('#goal-deposit-form')?.elements.amount.value||'';
   goalDepositModal(id,target.dataset.mode,value);
   break;
  }
  case'insight-day':clearTransactionFilters();dateFilter=target.dataset.date;month=dateFilter.slice(0,7);navigate('transactions');break;
- case'insight-month':month=target.dataset.month;render();break;
+ case'insight-month':month=target.dataset.month;dateFilter='';render();break;
  case'insight-category':clearTransactionFilters();filter='expense';categoryFilter=target.dataset.category;navigate('transactions');break;
  case'transaction-search-scope':if(['all','month'].includes(target.dataset.scope))searchScope=target.dataset.scope;render();break;
  case'clear-transaction-filters':clearTransactionFilters();render();break;
@@ -1180,7 +1731,28 @@ document.addEventListener('click',async e=>{const target=e.target.closest('butto
   customCategoriesModal();
  }
  break;
-} case'privacy':hidden=!hidden;sessionStorage.setItem('moneylab-hidden',String(hidden));render();break;case'month-prev':case'month-next':{const d=new Date(`${month}-15T12:00:00`);d.setMonth(d.getMonth()+(a==='month-prev'?-1:1));month=localDate(d).slice(0,7);render();if($('.calendar'))calendarModal();break}case'filter-subscriptions':subscriptionFilter=target.dataset.value;render();break;case'choose-apple-region':chooseAppleRegion(target.dataset.region);break;case'add-linked-account':addLinkedAccount();break;case'remove-linked-account':target.closest('.linked-account-row')?.remove();updateLinkedAccountEditor();break;case'calendar':month=beijingDateTime().date.slice(0,7);calendarModal();break;case'account-transactions':clearTransactionFilters();accountFilter=id;navigate('transactions');break;case'export':{const data=await api('/api/state');if(await download(`MoneyLab-backup-${today()}.json`,JSON.stringify(data,null,2),'application/json'))toast('完整账本已导出');break}case'export-csv':await exportCsv();break;case'open-data':await desktop?.openDataDirectory();break;case'toggle-tray':desktopInfo=await desktop.setPreferences({keepInTray:!desktopInfo.keepInTray});render();break;case'exit-app':desktop?.quit();break;case'import':importModal();break;case'start-empty':resetEmpty();break;case'delete-transaction':case'delete-account':case'delete-subscription':case'delete-goal':deleteItem(a.replace('delete-',''),id);break}}catch(error){formError(error.message)}});
+} case'privacy':
+ hidden=!hidden;
+ try { sessionStorage.setItem('moneylab-hidden',String(hidden)) } catch { /* Keep this choice in memory. */ }
+ render({keepBillPage:true});
+ $('.privacy-toggle')?.focus({preventScroll:true});
+ break;
+case'month-prev':case'month-next':case'month-today':{
+ const current = target.closest('.month-picker').dataset.month;
+ const next = a==='month-today' ? today().slice(0,7) : shiftMonth(current,a==='month-prev'?-1:1);
+ if($('.bill-calendar'))billCalendar(next);
+ else if($('.calendar'))calendarModal(next);
+ else {
+  if (month!==next) dateFilter='';
+  month=next;
+  if(page==='transactions'&&query.trim())searchScope='month';
+  render();
+ }
+ document.querySelector(`${$('.modal')?'.modal':'main'} [data-action="${a}"]`)?.focus({preventScroll:true});
+ break;
+}
+case'clear-subscriptions':subscriptionQuery='';subscriptionFilter='all';render();$('#subscription-search')?.focus();break;
+case'filter-subscriptions':subscriptionFilter=target.dataset.value;render();$('.subscription-filters .selected')?.focus({preventScroll:true});break;case'choose-apple-region':chooseAppleRegion(target.dataset.region);break;case'add-linked-account':addLinkedAccount();break;case'remove-linked-account':target.closest('.linked-account-row')?.remove();updateLinkedAccountEditor();break;case'calendar':calendarModal(today().slice(0,7));break;case'account-transactions':clearTransactionFilters();accountFilter=id;navigate('transactions');break;case'export':{const data=await api('/api/state');if(await download(`MoneyLab-backup-${today()}.json`,JSON.stringify(data,null,2),'application/json'))toast('完整账本已导出');break}case'export-csv':await exportCsv();break;case'open-data':await desktop?.openDataDirectory();break;case'toggle-tray':desktopInfo=await desktop.setPreferences({keepInTray:!desktopInfo.keepInTray});render();break;case'exit-app':desktop?.quit();break;case'import':importModal();break;case'start-empty':resetEmpty();break;case'delete-transaction':case'delete-account':case'delete-subscription':case'delete-goal':deleteItem(a.replace('delete-',''),id);break}}catch(error){formError(error.message)}});
 document.addEventListener('submit',async e=>{const form=e.target;e.preventDefault();const data=new FormData(form),get=name=>String(data.get(name)||'').trim();if(ratesRefreshPromise){formError('正在更新汇率，请稍后保存');return}const next=structuredClone(state),id=form.dataset.id;try{switch(form.id){case'transaction-form': {
   const type = form.dataset.type, old = state.transactions.find(item => item.id === id);
   const category = type === 'transfer' ? '账户转账' : get('category');
@@ -1203,7 +1775,7 @@ document.addEventListener('submit',async e=>{const form=e.target;e.preventDefaul
   if (old?.mobileCapture) tx.mobileCapture = structuredClone(old.mobileCapture);
   if (old?.subscriptionId && type === 'expense' && tx.date.slice(0,7) === old.date.slice(0,7)) {
     tx.subscriptionId = old.subscriptionId;
-    tx.occurrenceKey = old.occurrenceKey;
+    if (old.occurrenceKey) tx.occurrenceKey = old.occurrenceKey;
   }
   if(id)replaceRecord(next.transactions,id,tx);else next.transactions.push(tx);
   upgradeSchemaVersion(next);
@@ -1250,28 +1822,87 @@ document.addEventListener('compositionend',e=>{
 for(const event of ['input','change'])document.addEventListener(event,e=>syncSubscriptionSchedule(e.target));
 for(const event of ['input','change'])document.addEventListener(event,e=>{if(e.target.name==='amount'&&e.target.closest('#subscription-form'))updateSubscriptionPayment()});
 document.addEventListener('input',e=>{
- const {id,value,selectionStart,name}=e.target;
+ const {id,value,name}=e.target;
  if(['subscription-search','transaction-search'].includes(id)){
   if(e.isComposing)return;
-  if(id==='subscription-search')subscriptionQuery=value;
-  else {if(!query.trim())searchScope='all';query=value;}
-  render();
-  const search=document.getElementById(id);
-  search?.focus({preventScroll:true});
-  search?.setSelectionRange(selectionStart,selectionStart);
+  if(id==='transaction-search'){
+   if(!query.trim())searchScope='all';
+   query=value;
+   $('#bill-results').innerHTML=transactionResults();
+   return;
+  }
+  subscriptionQuery=value;
+  $('#subscription-results').innerHTML=subscriptionResults();
  }
  if(['expiresOn','startDate'].includes(name)&&e.target.closest('#subscription-form'))updateSubscriptionExpiryPreview();
 });
 document.addEventListener('change',e=>{if(e.target.name==='appleRegion'&&e.target.closest('#account-form'))updateAppleBalanceFields({request:true});if(e.target.id==='saved-linked-account'&&e.target.value!==''){const account=savedSubscriptionAccounts()[Number(e.target.value)];if(account)addLinkedAccount(account);e.target.value=''}if(e.target.dataset.linkedField==='type'){const input=e.target.closest('.linked-account-row').querySelector('[data-linked-field="value"]');input.type=e.target.value==='email'?'email':'text';}if(['expiresOn','startDate','startHour','billingDay','billingHour','recurring','intervalMonths'].includes(e.target.name)&&e.target.closest('#subscription-form'))updateSubscriptionExpiryPreview();if(['currency','rateMode'].includes(e.target.name)&&e.target.closest('#account-form'))updateAppleBalanceFields({request:true});if(e.target.name==='accountId'&&e.target.closest('#subscription-form'))updateSubscriptionCurrency();if(e.target.name==='bankId'&&e.target.closest('#account-form'))chooseBank(e.target.value);if(e.target.name==='type'&&e.target.closest('#account-form'))updateBankFields();if(e.target.name==='providerId'&&e.target.closest('#account-form'))chooseAccountPreset(e.target.value);if(['accountId','toAccountId'].includes(e.target.name)&&e.target.closest('#transaction-form'))updateTransferPreview();if(e.target.name==='serviceId'){chooseSubscriptionService(e.target.value)}if(e.target.name==='tierPreset'){const tier=$('#field-tier');tier.value=e.target.value;if(!e.target.value)tier.focus();}if(e.target.id==='account-filter'){accountFilter=e.target.value;render()}if(e.target.id==='category-filter'){categoryFilter=e.target.value;render()}});
-document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeModal();if(menuOpen){menuOpen=false;render()}}if($('.modal')){if(e.key==='Tab'){const nodes=[...$('.modal').querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex="0"]')].filter(node=>node.tabIndex>=0&&node.getClientRects().length&&!node.closest('[hidden]'));const first=nodes[0],last=nodes.at(-1);if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus()}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus()}}return}if(e.key.toLowerCase()==='n'&&!e.ctrlKey&&!e.metaKey&&!['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName)){e.preventDefault();transactionModal()}});
-window.addEventListener('hashchange',()=>{const next=location.hash.slice(1);if([...navItems.map(x=>x[0]),'settings'].includes(next)&&page!==next){page=next;render()}});
-async function refresh(){try{const next=await api('/api/state');if(!busy&&(!state||next.revision>state.revision||renderedDay!==today()||renderedHour!==beijingDateTime().hour)){state=next;if($('.modal'))ratesDeferredRender=true;else render()}}catch(e){if(!state)$('#app').innerHTML=`<div class="boot"><span class="brand-mark"><img src="/assets/app-icon.png" alt="超级账本" width="54" height="54"></span><h2>暂时无法打开本地账本</h2><p class="muted">${esc(e.message)}</p><p class="small muted">请先尝试重新连接；仍无法打开时，退出应用，再从桌面或开始菜单打开「超级账本」。</p><button class="btn btn-primary" data-action="retry">重新连接</button></div>`}finally{await loadLedgerHealth()}}
+document.addEventListener('keydown',e=>{
+ if(!state || busy || e.defaultPrevented || e.isComposing || $('.update-dialog'))return;
+ if(e.key==='Escape'&&$('.modal')){closeModal();return}
+ if(!$('.modal')&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();showFinder();return}
+ if($('.modal')){if(e.key==='Tab'){const nodes=[...$('.modal').querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex="0"]')].filter(node=>node.tabIndex>=0&&node.getClientRects().length&&!node.closest('[hidden]'));const first=nodes[0],last=nodes.at(-1);if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus()}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus()}}return}if(e.key.toLowerCase()==='n'&&!e.ctrlKey&&!e.metaKey&&!['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName)){e.preventDefault();newEntry()}});
+function pageFromHash() {
+ const key=location.hash.slice(1);
+ return navItems.some(([id])=>id===key)?key:'overview';
+}
+window.addEventListener('hashchange',()=>{
+ const next=pageFromHash();
+ if(page!==next){
+  if($('.modal'))closeModal();
+  page=next;
+  render();
+  window.scrollTo(0,0);
+ }
+});
+
+async function refresh() {
+ const request = ++readSequence;
+ let next;
+ try {
+  next = await api('/api/state');
+  if (request !== readSequence) return;
+  disconnected = false;
+ } catch(error) {
+  if(request!==readSequence)return;
+  disconnected = true;
+  if(!state) $('#app').innerHTML=`<div class="boot"><span class="brand-mark"><img src="/assets/app-icon.png" alt="超级账本" width="54" height="54"></span>
+   <h2>暂时无法打开本地账本</h2><p class="muted">${esc(error.message)}</p>
+   <button class="btn btn-primary" data-action="retry">重新连接</button></div>`;
+  return false;
+ } finally {
+  if(request===readSequence) {
+   updateLedgerHealthNotice();
+   void loadLedgerHealth();
+  }
+ }
+ if (busy || (state && next.revision < state.revision)) return;
+ const clock = beijingDateTime();
+ if (!state || next.revision > state.revision || renderedDay !== clock.date || renderedHour !== clock.hour) {
+  // Never advance a live editor's base revision behind its back. If another
+  // device edited the ledger, the save must still encounter the server's 409.
+  if ($('.modal') && !mobileSync?.isOpen()) {
+   deferredLedger = next;
+   return;
+  }
+  state = next;
+  if ($('.modal')) ratesDeferredRender = true;
+  else render({keepBillPage:true});
+ }
+}
 iconSelects=createIconSelects({describeOption:describePickerOption});
 // Refresh after business handlers finish changing native values or dependent fields.
 for(const event of ['click','change','input'])document.addEventListener(event,()=>queueMicrotask(refreshFormVisuals));
-mobileSync=createMobileSyncUI({api,modal,toast,desktop,refresh:async()=>{await refresh();if(mobileSync.isOpen()){ratesDeferredRender=false;render()}}});
-page=[...navItems.map(x=>x[0]),'settings'].includes(location.hash.slice(1))?location.hash.slice(1):'overview';
-hidden=sessionStorage.getItem('moneylab-hidden')==='true';
+mobileSync=createMobileSyncUI({api,modal,toast,desktop,refresh:async()=>{
+ if(await refresh()===false)return false;
+ if(mobileSync.isOpen()){ratesDeferredRender=false;render()}
+}});
+page=pageFromHash();
+if(!desktop)try{
+ const preference=localStorage.getItem('moneylab-subscription-view');
+ if(['compact','detailed','chart'].includes(preference))subscriptionView=preference;
+}catch{ /* Keep the default when storage is disabled. */ }
+try { hidden=sessionStorage.getItem('moneylab-hidden')==='true' } catch { /* Session storage is optional. */ }
 if(desktop){
  document.body.classList.add('desktop-app');
  try{desktopInfo=await desktop.getInfo()}catch{}
@@ -1281,8 +1912,15 @@ if(desktop){
  if(desktop.getUpdateStatus){try{updateUI.update(await desktop.getUpdateStatus())}catch{}}
 }
 await refresh();
-void loadRateStatus({sync:true});
-setInterval(()=>{if(!busy&&document.visibilityState==='visible'){if(!$('.modal'))void refresh();else void loadLedgerHealth();void loadRateStatus()}},30000);
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&!busy){if(!$('.modal'))void refresh();else void loadLedgerHealth();void loadRateStatus({sync:true})}});
+void loadRateStatus();
+function refreshVisible() {
+ if(busy || document.visibilityState!=='visible')return;
+ if(!$('.modal'))void refresh();
+ else void loadLedgerHealth();
+ void loadRateStatus();
+}
+setInterval(refreshVisible,30000);
+document.addEventListener('visibilitychange',refreshVisible);
+window.addEventListener('online', refreshVisible);
 
 function desktopSettings(){return `<section class="panel" style="grid-column:1/-1"><div class="panel-head"><h2>${icon('settings',17)} 桌面应用</h2><span class="category-tag">v${esc(desktopInfo?.version||'1.1.0')}</span></div><div class="setting-row"><div><b>关闭窗口后留在托盘</b><p>继续自动记订阅支出；关闭此项后，点 × 会完全退出</p></div><button class="switch ${desktopInfo?.keepInTray?'on':''}" role="switch" aria-checked="${Boolean(desktopInfo?.keepInTray)}" aria-label="关闭窗口后留在托盘" data-action="toggle-tray"></button></div><div class="setting-row"><div><b>本机数据文件夹</b><p>程序与账本分开保存，安装更新不会覆盖数据</p></div><button class="btn btn-outline btn-sm" data-action="open-data">打开文件夹</button></div><div class="setting-row"><div><b>完全退出超级账本</b><p>下次打开时补记遗漏的订阅账期</p></div><button class="btn btn-soft btn-sm" data-action="exit-app">退出应用</button></div></section>`;}

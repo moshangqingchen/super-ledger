@@ -66,9 +66,56 @@ public final class LedgerStoreTest {
         disabled.setSource(source,"测试短信应用",true,"sms_icbc");disabled.setCapture(false);disabled.capture(source,"capture-off",postedAt,recognized);
         check(disabled.snapshot().getJSONObject("state").getJSONArray("transactions").length()==0&&disabled.snapshot().getJSONArray("pending").length()==0&&disabled.snapshot().getJSONArray("seen").length()==0,"the global capture switch still blocks structured SMS despite a trusted enabled source");
     }
+    private static void invalidAcknowledgements(File workspace) throws Exception {
+        LedgerStore store = fresh(new File(workspace, "ambiguous-ack"));
+        pair(store, new JSONArray());
+        store.saveManual(tx("local", 400));
+        JSONObject request = store.syncRequest(UUID.randomUUID().toString());
+        String id = request.getJSONArray("operations").getJSONObject(0).getString("id");
+        JSONObject conflict = new JSONObject().put("operationId", id);
+        String before = store.snapshot().toString();
+        for (JSONObject invalid : new JSONObject[]{
+                response(request, state(new JSONArray()), new JSONArray().put(id).put(id), new JSONArray()),
+                response(request, state(new JSONArray()), new JSONArray().put(id), new JSONArray().put(conflict)),
+                response(request, state(new JSONArray()), new JSONArray(), new JSONArray().put(conflict).put(conflict)),
+                response(request, state(new JSONArray()), new JSONArray(), new JSONArray().put(new JSONObject().put("operationId", "unknown")))
+        }) {
+            try {
+                store.applyResponse(invalid, request);
+                throw new AssertionError("ambiguous ACK accepted");
+            } catch (Exception expected) {
+                check(store.snapshot().toString().equals(before), "reject malformed acknowledgements before changing any local data");
+            }
+        }
+    }
+
+    private static void switchSchedule(File workspace) throws Exception {
+        LedgerStore store = fresh(new File(workspace, "single-to-monthly"));
+        pair(store, new JSONArray());
+        String start = java.time.LocalDate.parse(LedgerStore.today()).minusMonths(5).withDayOfMonth(1).toString();
+        store.saveSubscription(MobileLedgerTest.subscription("change", "bank", 100, start, false).put("billingDay", 1));
+        JSONObject snapshot = store.stateSnapshot(), original = snapshot.getJSONArray("subscriptions").getJSONObject(0);
+        JSONObject candidate = LedgerStore.copy(original).put("recurring", true).put("intervalMonths", 1);
+        JSONObject preview = LedgerStore.prepareSchedule(original, candidate, snapshot.getJSONArray("transactions"),
+                MobileLedger.beijingDateTime(System.currentTimeMillis()));
+        check(MobileLedger.nextSubscriptionDue(preview, LedgerStore.today()).compareTo(LedgerStore.today()) >= 0,
+                "preview skips past periods on the new schedule");
+        check(!original.getBoolean("recurring") && candidate.has("intervalMonths"), "preview never mutates the input or earlier billing history");
+        store.saveSubscription(new JSONObject().put("id", "change").put("recurring", true));
+        JSONObject state = store.stateSnapshot();
+        JSONArray charges = state.getJSONArray("transactions");
+        int historical = 0;
+        for (int i = 0; i < charges.length(); i++) if (charges.getJSONObject(i).getString("date").compareTo(LedgerStore.today()) < 0) historical++;
+        check(historical == 1, "turning a one-off payment into a monthly plan does not backfill previous months");
+        String upcoming = MobileLedger.nextSubscriptionDue(state.getJSONArray("subscriptions").getJSONObject(0), LedgerStore.today());
+        check(upcoming != null && upcoming.compareTo(LedgerStore.today()) > 0, "monthly plan still schedules its next payment");
+    }
+
     public static void main(String[] args) throws Exception {
         File workspace = Files.createTempDirectory("superledger-store-tests-").toFile();
         structuredSmsCapture(workspace);
+        invalidAcknowledgements(workspace);
+        switchSchedule(workspace);
         LedgerStore store = fresh(new File(workspace, "delete")); pair(store, new JSONArray());
         JSONObject created = tx("mobile_new", 2800); store.putTransaction(created, null);
         JSONObject unacknowledged = store.syncRequest(UUID.randomUUID().toString());
@@ -98,6 +145,18 @@ public final class LedgerStoreTest {
 
         store = fresh(new File(workspace, "recover")); pair(store, new JSONArray().put(tx("old", 1000))); store.deleteTransaction("old"); store.putTransaction(tx("new", 2000), null); store.archiveForReconnect(); JSONObject recovered = store.snapshot();
         check(recovered.isNull("bookId") && recovered.getJSONArray("operations").length() == 0, "recovery disconnects old queue from new book");
+        check(!recovered.has("lastSyncAt") && !recovered.has("lastSummary"), "old sync status is cleared during archived recovery");
+        JSONObject screen = store.screenSnapshot();
+        check(!screen.has("archives") && !screen.has("seen") && screen.getJSONArray("pending").length() == 1,
+                "archived data and capture history stay out of screen snapshots");
+        screen.getJSONArray("pending").remove(0);
+        check(store.screenSnapshot().getJSONArray("pending").length() == 1, "screen snapshots cannot mutate pending notifications");
+        JSONObject exported = new JSONObject(new String(store.backupBytes(), StandardCharsets.UTF_8));
+        check(exported.has("archives") && !exported.has("captureError"), "compact backup includes archived operations and no transient error");
+        LedgerStore blank = fresh(new File(workspace, "detach"));
+        pair(blank, new JSONArray());
+        blank.reconnectEmpty();
+        check(!blank.snapshot().has("lastSyncAt") && !blank.snapshot().has("serverState"), "switching books clears the old sync timestamp and server snapshot");
         check(recovered.getJSONArray("archives").getJSONObject(0).getJSONArray("operations").length() == 2, "old puts and deletes retained in archive");
         check(recovered.getJSONArray("pending").length() == 1 && recovered.getJSONArray("pending").getJSONObject(0).getJSONObject("transaction").getString("accountId").isEmpty(), "old put needs explicit account review");
 

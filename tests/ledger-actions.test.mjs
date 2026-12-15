@@ -80,6 +80,8 @@ test('deletion snapshots are independent and unsupported or absent records fail 
   assert.equal(snapshot.record.title, 'second');
   assert.deepEqual(snapshot.links, []);
   assert.throws(() => captureDeletion(state, 'account', 'cash'), /不支持撤销/);
+  assert.throws(() => captureDeletion(state, 'constructor', 'first'), /不支持撤销/);
+  assert.throws(() => captureDeletion(state, '__proto__', 'first'), /不支持撤销/);
   assert.throws(() => captureDeletion(state, 'transaction', 'missing'), /已被移除/);
 });
 

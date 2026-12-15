@@ -4,9 +4,21 @@
 
 [下载电脑与安卓安装包](https://github.com/moshangqingchen/super-ledger/releases/latest) · [手机扫码同步](docs/mobile-sync-guide.md) · [版本发布与更新维护](docs/releasing.md)
 
+## Windows 1.9.2 / Android 1.4.1
+
+总览采用紫色钱包插画、深紫快捷记账卡和半透明面板。第一次记账可从常用账户开始。点净资产下方的账户数查看余额明细，点收入、支出查看账单，点结余查看收支洞察。快捷记账区显示最近七天，有记录的日期可点开查账，空白日期可直接补记。支出趋势可切换每日或累计对比。
+
+按 `Ctrl+K` 搜索账单、账户、订阅和心愿，按 `N` 记一笔。账单支持跨月搜索和复用旧记录，每页显示 100 笔。当天小计和导出均包含所有符合筛选条件的记录。
+
+订阅管理支持简约、详细和图表三种视图。点「扣款预览」可按账户查看未来 7、30 或 90 天的费用和待补账期，检查账户余额是否充足。预览不会触发付款或写入账单。
+
+Android 版点顶部放大镜搜索，点净资产旁的眼睛隐藏或显示金额。快捷记账区支持补记和复用最近的收支，点结余进入收支洞察。在「更多 → 会员订阅」切换简约、详细、星图，或直接从总览查看扣款预览。手机同步断开后可重新连接，更换网络后请用新二维码配对。
+
+使用 Node.js 22 或以上版本运行 `npm run start:web` 可在本机浏览器检查工作区源码。旧安装包和已安装应用不会自动包含未发布的改动。
+
 ## 安装与打开
 
-Windows 1.8.19 和 Android 1.3.15 可从 [GitHub Releases](https://github.com/moshangqingchen/super-ledger/releases/tag/v1.8.19) 下载 `SuperLedger-Setup-1.8.19.exe` 和 `SuperLedger-Mobile-1.3.15.apk`，也可运行本地构建的 `release/超级账本-安装-1.8.19.exe`。Windows 安装包也内附该 APK。安装程序会为当前用户创建桌面与开始菜单入口。
+从 [GitHub Releases](https://github.com/moshangqingchen/super-ledger/releases/tag/v1.9.2) 下载 `SuperLedger-Setup-1.9.2.exe`，或运行本地构建的 `release/超级账本-安装-1.9.2.exe`，均可覆盖安装。原账本和偏好设置保存在用户目录。安装目录的 `resources/mobile` 下附有 Android 1.4.1 安装包 `SuperLedger-Mobile-1.4.1.apk`。
 
 也可直接打开 `release/win-unpacked/超级账本.exe`；免安装版必须保留整个 win-unpacked 文件夹。根目录的 `启动账本.cmd` 仅是兼容启动入口，日常使用桌面或开始菜单图标即可。
 
@@ -20,6 +32,7 @@ Android 1.3.6 支持按北京时间设置首次和每月扣账小时，小时订
 
 ## 功能
 
+- Windows 1.9.2 / Android 1.4.1 同步更新总览、最近七天、搜索、支出趋势、账户分组与扣款预览。两端均按北京时间计算订阅账期。详见 [1.9.2 更新说明](docs/releases/1.9.2.md)。
 - Windows 1.8.19 / Android 1.3.15 将 Grok 会员入口改为「Grok / X / Cursor · 联动会员」，选择后自动填写三项服务名称，兼容旧 Grok 记录；电脑版内附新版 APK。详见 [1.8.19 更新说明](docs/releases/1.8.19.md)。
 - Windows 1.8.18 / Android 1.3.14 修复工行消费短信识别，支持结构化交易字段和「支出(消费…)金额元」原文，按银行与尾号匹配实际扣款卡；电脑版同步内附该 APK。详见 [1.8.18 更新说明](docs/releases/1.8.18.md)。
 - Windows 1.8.17 增加每日支出与近半年对比图、跨月搜索、快捷记账和 6 秒撤销删除；两端同步支持月／季／半年／年订阅、分类预算、自定义分类和心愿目标日期。使用这些新字段时账本升级为 schema 4，电脑和手机请一起升级。详见 [1.8.17 更新说明](docs/releases/1.8.17.md)。
@@ -92,7 +105,7 @@ Android 1.3.6 支持按北京时间设置首次和每月扣账小时，小时订
 
 使用本机已有Electron43.3.0 / electron-builder26.15.3，LEDGER_DESKTOP_TOOLROOT可指定已有node_modules工具目录。工具缺失停止，不自动下载。安装包为本地构建，未配置发布者代码签名。
 
-默认构建工具目录为项目 `node_modules`，可通过 `LEDGER_DESKTOP_TOOLROOT` 指向已有依赖。应用图标已随源码提供；`node desktop/make-icon.cjs` 使用已有 Electron 将 AI 原图转换为多尺寸 Windows ICO，保留原 PNG，不会重新绘制或下载工具。构建安卓需要的 SDK/ZXing 下载与离线构建说明见 [Android 工具说明](android/tools/README.md)，本次验证范围见 [Android 1.3.0 验证记录](docs/mobile-1.3-validation.md)。个人账本、构建输出、SDK、更新签名私钥与安卓签名材料均不进入 Git 仓库；安装包单独发布在 Releases。
+默认构建工具目录为项目 `node_modules`，可通过 `LEDGER_DESKTOP_TOOLROOT` 指向已有依赖。应用图标已随源码提供；`node desktop/make-icon.cjs` 使用已有 Electron 将 AI 原图转换为多尺寸 Windows ICO，保留原 PNG，不会重新绘制或下载工具。构建安卓需要的 SDK/ZXing 下载与离线构建说明见 [Android 工具说明](android/tools/README.md)，本次验证范围见 [Windows 1.9.2 与 Android 1.4.1 验证记录](docs/validation-1.9.2.md)。个人账本、构建输出、SDK、更新签名私钥与安卓签名材料均不进入 Git 仓库；安装包单独发布在 Releases。
 
 桌面内部服务使用随机回环端口和每次启动新建的会话凭据；渲染隔离、禁止Node集成、仅加载本地资源。打开手机同步面板时，另外在选定私有 IPv4 网卡启用临时加密接口，十分钟到期或关闭面板后停止；不向局域网开放内部账本 API。只同步账本，不上传云端。
 

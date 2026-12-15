@@ -19,8 +19,10 @@ export const currencyCatalog = Object.freeze([
   { code: 'TRY', name: '土耳其里拉', symbol: '₺', decimals: 2 },
 ].map(Object.freeze));
 
+const currenciesByCode = new Map(currencyCatalog.map(item => [item.code, item]));
+
 export function currencyInfo(code = 'CNY') {
-  const item = currencyCatalog.find(currency => currency.code === code);
+  const item = currenciesByCode.get(code);
   if (!item) throw new Error('请选择支持的账户币种');
   return item;
 }
@@ -46,7 +48,7 @@ export function parseMoney(value, code = 'CNY') {
 
 function checkedUnits(units) {
   if (!Number.isSafeInteger(units) || Math.abs(units) > MAX_NATIVE_UNITS) throw new Error('金额超过支持的范围');
-  return BigInt(units);
+  return units === 0 ? 0 : units;
 }
 
 /** An editable decimal: no separators; significant fractional digits are retained. */
@@ -56,7 +58,7 @@ export function amountInput(units, code = 'CNY') {
 
 export function formatAmount(units, code = 'CNY', { grouping = true, trim = false } = {}) {
   const { decimals } = currencyInfo(code);
-  const exact = checkedUnits(units);
+  const exact = BigInt(checkedUnits(units));
   const absolute = exact < 0n ? -exact : exact;
   const scale = 10n ** BigInt(decimals);
   let whole = String(absolute / scale);
@@ -68,7 +70,6 @@ export function formatAmount(units, code = 'CNY', { grouping = true, trim = fals
 
 /** Currency codes disambiguate USD, HKD, CAD and JPY instead of overloading $/¥. */
 export function formatMoney(units, code = 'CNY') {
-  currencyInfo(code);
   return `${code === 'CNY' ? '¥' : code} ${formatAmount(units, code, { trim: code === 'USDT' })}`;
 }
 
@@ -80,28 +81,36 @@ function rateUnits(value) {
   return exact;
 }
 
-export function normalizeRate(value) {
-  const exact = rateUnits(value);
+function rateText(exact) {
   const fraction = String(exact % RATE_SCALE).padStart(8, '0').replace(/0+$/, '');
   return String(exact / RATE_SCALE) + (fraction ? '.' + fraction : '');
 }
 
-export function currencyRate(account) {
-  const code = accountCurrency(account);
+export function normalizeRate(value) {
+  return rateText(rateUnits(value));
+}
+
+function checkedRate(code, value) {
   if (code === 'CNY') {
-    if (account?.cnyRate !== undefined && normalizeRate(account.cnyRate) !== '1') throw new Error('人民币折算汇率必须为 1');
-    return '1';
+    if (value !== undefined && rateUnits(value) !== RATE_SCALE) throw new Error('人民币折算汇率必须为 1');
+    return RATE_SCALE;
   }
-  if (account?.cnyRate === undefined) throw new Error(`${code} 账户需要填写人民币折算汇率`);
-  return normalizeRate(account.cnyRate);
+  if (value === undefined) throw new Error(`${code} 账户需要填写人民币折算汇率`);
+  return rateUnits(value);
+}
+
+export function currencyRate(account) {
+  return rateText(checkedRate(accountCurrency(account), account?.cnyRate));
 }
 
 /** Round to CNY cents once, half away from zero; never multiply binary floats. */
 export function toCnyCents(units, code = 'CNY', rate = undefined) {
   const { decimals } = currencyInfo(code);
   const source = checkedUnits(units);
-  const normalized = currencyRate({ currency: code, ...(rate === undefined ? {} : { cnyRate: rate }) });
-  const numerator = source * rateUnits(normalized) * 100n;
+  const exactRate = checkedRate(code, rate);
+  // A CNY amount already uses cents. Still validate explicit rates on imports.
+  if (code === 'CNY') return source;
+  const numerator = BigInt(source) * exactRate * 100n;
   const denominator = (10n ** BigInt(decimals)) * RATE_SCALE;
   const absolute = numerator < 0n ? -numerator : numerator;
   const rounded = (absolute + denominator / 2n) / denominator;

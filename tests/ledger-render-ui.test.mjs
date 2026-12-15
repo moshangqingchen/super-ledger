@@ -4,9 +4,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as insights from '../assets/ledger-insights.mjs';
-import { transactionCnyAmount, getCnyBalances, getNetWorth } from '../engine.mjs';
+import { recentWeek, billMatcher, expenseComparison, expensePlot } from '../assets/workspace.mjs';
+import { createTransactionValuer, transactionCnyAmount, getCnyBalances, getBalanceSnapshot } from '../engine.mjs';
 import { accountCurrency, formatMoney } from '../currencies.mjs';
-import { accountLabel } from '../account-presets.mjs';
+import { accountLabel, accountPresets } from '../account-presets.mjs';
 import { accountCardArtKey } from '../account-cards.js';
 
 // Exercise the real renderer without starting a server, touching ledger storage,
@@ -25,11 +26,13 @@ function constant(name) {
 }
 const rendererSource = [
   ...['esc', 'categoryIcons', 'accountById',
-    'accountName', 'hasForeign', 'totals', 'monthRows', 'monthly', 'periodLabel',
+    'accountName', 'hasForeign', 'monthRows', 'periodLabel',
     'monthLabel', 'dateLabel', 'sortedRows'].map(constant),
+  section('const totals =', 'const monthRows ='),
   section('function statComparison(', 'function subscriptionTime('),
   section('function transactionTable(', 'function isCrossMonthSearch('),
   section('function isCrossMonthSearch(', 'function accounts('),
+  section('const subscriptionFilters =', 'function subscriptionResults('),
   section('function insights(){', 'function goals(){'),
 ].join('\n');
 
@@ -60,19 +63,45 @@ function renderer(overrides = {}) {
     heading: () => '', monthControl: () => '', addButton: () => '', demoBanner: () => '',
     amount: value => (value / 100).toFixed(2),
     upcoming: () => [], subscriptionCatalog: [], recurringTotal: () => 0, recurringConversionNote: () => '',
-    netWorth: () => getNetWorth(environment.state, environment.today()),
+    getBalanceSnapshot, createTransactionValuer, recentWeek, billMatcher, expenseComparison, expensePlot, privacyButton: () => '', cumulative: false,
     transactionDefaults: () => ({ accountId: 'cash' }),
     empty: () => '<div class="empty"></div>',
     ...overrides,
   };
   const api = new Function('environment', `with(environment){
     ${rendererSource}
-    return { filteredTransactions, transactionTable, transactions, transactionFilterTags,
-      transactionCategories, clearTransactionFilters, statCards, chart, insights,
+    return { filteredTransactions, transactionTable, transactions, transactionResults, transactionFilterTags,
+      transactionCategories, clearTransactionFilters, statCards, chart, insights, subscriptions,
       monthlyTrendPanel, goalCard, overview, accountAllocation, frequentExpenseButtons, openFrequentExpense };
   }`)(environment);
   return { api, environment };
 }
+
+test('each subscription view keeps one funding preview entry even when the chart replaces the summary', () => {
+  for (const subscriptionView of ['compact', 'detailed', 'chart']) {
+    const { api } = renderer({
+      subscriptionView, subscriptionFilter: 'all', subscriptionQuery: '',
+      heading: (_, buttons) => buttons, recurringAnnualTotal: () => 0, subscriptionResults: () => '',
+    });
+    assert.equal(api.subscriptions().match(/data-action="booking-plan"/g)?.length, 1, subscriptionView);
+  }
+});
+
+test('recent days distinguish bills from empty dates while privacy masks amounts in markup', () => {
+  const { api } = renderer({ hidden: true });
+  const html = api.overview();
+  assert.match(html, /data-action="insight-day" data-date="2026-01-08"\s+aria-label="2026-01-08，查看 2 笔账单"/);
+  assert.match(html, /data-action="record-date" data-date="2026-01-09"[^>]+aria-current="date"/);
+  assert.doesNotMatch(html + api.transactions(), /¥\s*\d|USD\s*\d/);
+});
+
+test('empty overview offers account presets without orphan actions or an empty chart', () => {
+  const state = { ...fixture(), accounts: [], transactions: [] };
+  const { api } = renderer({ state, accountPresets, accountLogo: () => '' });
+  const html = api.overview();
+  for (const preset of accountPresets) assert.ok(html.includes('data-action="start-account" data-id="' + preset.id + '"'));
+  assert.doesNotMatch(html, /class="spending-panel"|data-action="add-transfer"|data-action="record-date"/);
+});
 
 test('ledger searches all months by default, retains same-day order and renders complete dates', () => {
   const { api, environment } = renderer({ query: '咖啡' });
@@ -191,6 +220,10 @@ test('goal cards expose deposit action, remaining amount and achieved status wit
   assert.match(html, /&lt;img src=x&gt;/);
   assert.doesNotMatch(html, /<img src=x>/);
   assert.match(api.goalCard({ ...goal, saved: 5000 }), /class="goal-achieved">已达成/);
+  const nearly = { ...goal, saved: 4999 };
+  assert.match(api.goalCard(nearly), /aria-valuenow="99"/);
+  environment.state.goals.push(nearly);
+  assert.match(api.overview(), /49\.99 · 99%/);
   environment.hidden = true;
   assert.doesNotMatch(api.goalCard(goal), /aria-valuenow=/);
   assert.match(api.goalCard(), /data-action="add-goal"/);
@@ -309,4 +342,20 @@ test('frequent expense buttons escape full titles and open a fresh entry using t
   environment.state.accounts = fixture().accounts;
   environment.state.transactions.pop();
   assert.equal(api.frequentExpenseButtons(), '');
+});
+
+test('paging large result sets bounds DOM work and keeps the full day subtotal and export rows', () => {
+  const { api, environment } = renderer();
+  const tx = environment.state.transactions[1];
+  environment.state.transactions = Array.from({ length: 205 }, (_, index) => ({
+    ...tx, id: 'large_' + index, amount:100,
+  }));
+  const first = api.transactionResults(), last = api.transactionResults(99);
+  assert.match(first, /共 205 笔/);
+  assert.match(first, /1 \/ 3 页/);
+  assert.match(last, /3 \/ 3 页/);
+  assert.equal((first.match(/data-action="edit-transaction"/g) || []).length,100);
+  assert.equal((last.match(/data-action="edit-transaction"/g) || []).length,5);
+  for (const html of [first,last]) assert.match(html, /支出 <b class="money">¥ 205\.00/);
+  assert.equal(api.filteredTransactions().length,205);
 });

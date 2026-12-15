@@ -5,7 +5,7 @@ import {
   formatMoney, formatAmount, normalizeRate, currencyRate, toCnyCents,
 } from '../currencies.mjs';
 import {
-  makeEmptyState, validateState, getBalances, getCnyBalances, getNetWorth,
+  makeEmptyState, validateState, getBalanceSnapshot, getBalances, getCnyBalances, getNetWorth,
   transactionCnyAmount, applyRecurring, moneyToCents,
 } from '../engine.mjs';
 
@@ -101,6 +101,42 @@ test('CNY conversion rounds once with decimal-exact half-away-from-zero arithmet
   assert.equal(toCnyCents(1, 'USDT', '0.00000001'), 0);
   assert.throws(() => toCnyCents(1, 'USD'));
   assert.throws(() => toCnyCents(1_000_000_000_000, 'JPY', '1'));
+});
+
+test('CNY cents preserve integer limits and explicit rates undergo the same checks as account rates', () => {
+  assert.equal(toCnyCents(-0), 0);
+  assert.equal(toCnyCents(-1_000_000_000_000, 'CNY', ' 01.0000 '), -1_000_000_000_000);
+  for (const amount of [0.1, NaN, '1', 1_000_000_000_001]) {
+    assert.throws(() => toCnyCents(amount, 'CNY'), /金额超过支持的范围/);
+  }
+  for (const rate of ['1.00000001', '1e0', 1, '', null]) {
+    assert.throws(() => toCnyCents(10, 'CNY', rate), /汇率/);
+    assert.throws(() => currencyRate({ currency: 'CNY', cnyRate: rate }), /汇率/);
+  }
+  const state = mixedFixture();
+  state.transactions = [tx('wrong', 'cny', 'expense', 10, { cnyRate: '1.00000001' })];
+  assert.throws(() => validateState(state), /人民币折算汇率必须为 1/);
+});
+
+test('balance snapshot applies one cutoff to transfers, debt, current valuations and net worth', () => {
+  const state = mixedFixture();
+  state.transactions = [
+    tx('fee', 'usd', 'expense', 10011, { currency: 'USD', cnyRate: '6' }),
+    tx('transfer', 'cny', 'transfer', 100, { date: '2026-11-06', toAccountId: 'jpy', toCurrency: 'JPY', toAmount: 20 }),
+  ];
+  const original = structuredClone(state);
+  const snapshot = getBalanceSnapshot(state, '2026-11-05');
+  assert.deepEqual({ ...snapshot.balances }, { cny: 100025, usd: -1, jpy: 10000, usdt: 2123456 });
+  assert.deepEqual({ ...snapshot.cnyBalances }, { cny: 100025, usd: -7, jpy: 48000, usdt: 1508 });
+  assert.equal(snapshot.netWorth, 149526);
+  const later = getBalanceSnapshot(state);
+  assert.equal(later.balances.cny, 99925);
+  assert.equal(later.cnyBalances.jpy, 48096);
+  assert.equal(later.netWorth, snapshot.netWorth - 4);
+  assert.deepEqual(state, original);
+  assert.throws(() => getBalanceSnapshot(state, '2026-11-31'), /余额截止日期/);
+  state.accounts[0].openingBalance = 1_000_000_000_000;
+  assert.throws(() => getBalanceSnapshot(state), /人民币折算总资产/);
 });
 
 test('mixed balances stay in native units while net worth uses separately converted CNY cents', () => {

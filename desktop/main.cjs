@@ -29,7 +29,7 @@ let updater, updateController, updateLifecycle;
 const sessionToken = randomBytes(32).toString('hex');
 const preferencesFile = path.join(app.getPath('userData'), 'desktop-settings.json');
 const SUBSCRIPTION_VIEWS = ['detailed', 'compact', 'chart'];
-let preferences = { keepInTray: true, subscriptionView: 'detailed' };
+let preferences = { keepInTray: true, subscriptionView: 'compact' };
 try { const p=JSON.parse(fs.readFileSync(preferencesFile,'utf8'));if(typeof p.keepInTray==='boolean')preferences.keepInTray=p.keepInTray;if(SUBSCRIPTION_VIEWS.includes(p.subscriptionView))preferences.subscriptionView=p.subscriptionView; } catch {}
 
 function log(message) {
@@ -66,7 +66,7 @@ function configureIpc() {
   ipcMain.handle('ledger:mobile-files',async event=>{
     trusted(event);
     const directory=app.isPackaged?path.join(process.resourcesPath,'mobile'):path.join(ROOT,'android','release');
-    if(!fs.existsSync(directory))throw new Error('安卓安装包尚未构建，请使用完整的 1.5.0 桌面安装包。');
+    if(!fs.existsSync(directory))throw new Error('未找到安卓安装包，请安装完整桌面版或先构建 Android 应用。');
     const error=await shell.openPath(directory);if(error)throw new Error(error);return true;
   });
   ipcMain.handle('ledger:mobile-firewall',async event=>{
@@ -179,7 +179,7 @@ function createWindow(appSession) {
     width:Math.min(1420,area.width-60),height:Math.min(1040,area.height-50),minWidth:960,minHeight:680,
     title:UI_TEST_MODE?'超级账本 · 测试窗口':'超级账本',show:false,backgroundColor:'#f7f8fc',autoHideMenuBar:true,
     icon:path.join(ROOT,'assets','app-icon.ico'),titleBarStyle:'hidden',
-    titleBarOverlay:{color:'#f7f8fc',symbolColor:'#777586',height:36},
+    titleBarOverlay:{color:'#fcfcff',symbolColor:'#656478',height:36},
     webPreferences:{preload:path.join(__dirname,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,webSecurity:true,allowRunningInsecureContent:false,spellcheck:false,session:appSession}
   });
   mainWindow.setMenu(null);
@@ -219,7 +219,20 @@ async function boot() {
   if(TEST_MODE){
     const check=await fetch(origin+'/api/state',{headers:{'X-Ledger-Token':sessionToken}});const state=await check.json();validateState(state);
     const denied=await fetch(origin+'/api/state');
-    const report={ready:true,version:app.getVersion(),electron:process.versions.electron,authorizedStatus:check.status,unauthorizedStatus:denied.status,rendererLoaded:!mainWindow.webContents.isLoading(),isolatedDataDirectory:dataDirectory,ledger:{demo:state.demo,accounts:state.accounts.length,transactions:state.transactions.length,subscriptions:state.subscriptions.length,goals:state.goals.length,monthlyBudget:state.settings.monthlyBudget}};
+    // A completed navigation can still have a broken module graph or a failed state request.
+    const rendererLoaded = await mainWindow.webContents.executeJavaScript(`(async () => {
+      const deadline = Date.now() + 8000;
+      while (Date.now() < deadline) {
+        if (document.querySelector('.boot h2')) return false;
+        const art = document.querySelector('.overview-grid .wallet-art');
+        if (art && art.complete) {
+          return art.naturalWidth > 0 && !!document.querySelector('.quick-board button');
+        }
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      return false;
+    })()`);
+    const report={ready:true,version:app.getVersion(),electron:process.versions.electron,authorizedStatus:check.status,unauthorizedStatus:denied.status,rendererLoaded,isolatedDataDirectory:dataDirectory,ledger:{demo:state.demo,accounts:state.accounts.length,transactions:state.transactions.length,subscriptions:state.subscriptions.length,goals:state.goals.length,monthlyBudget:state.settings.monthlyBudget}};
     fs.writeFileSync(path.join(app.getPath('userData'),'smoke-report.json'),JSON.stringify(report,null,2));
     quitting=true;app.quit();
   }

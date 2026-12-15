@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeEmptyState, validateState, upgradeSchemaVersion } from '../engine.mjs';
-import { buildSubscriptionOverview, subscriptionPeriodLabel } from '../subscription-overview.mjs';
+import { bookingPlan, buildSubscriptionOverview, subscriptionPeriodLabel } from '../subscription-overview.mjs';
 
 const NOW = new Date('2026-11-07T02:00:00Z'); // Beijing 10:00.
 const account = (id = 'cash', extra = {}) => ({
@@ -211,4 +211,47 @@ test('building an overview accepts frozen data and does not book expenses, mark 
   overview.accounts[0].subscriptions.reverse();
   assert.deepEqual(state, before);
   assert.throws(() => buildSubscriptionOverview(state, new Date('invalid')), /当前时间/);
+});
+
+test('booking plan includes arrears, skips paid and paused periods and stops on the inclusive end date', () => {
+  const state = fixture([
+    subscription('a', {startDate:'2026-09-07', processedOccurrences:['a:2026-09']}),
+    subscription('paused', {active:false}),
+    subscription('paid', {recurring:false, processedOccurrences:['paid:2026-11']}),
+    subscription('last', {startDate:'2026-11-13', recurring:false}),
+    subscription('later', {startDate:'2026-11-14', recurring:false}),
+  ]);
+  const before = structuredClone(state);
+  const week = bookingPlan(state, 7, NOW);
+  assert.equal(week.through, '2026-11-13');
+  assert.equal(week.count, 3);
+  assert.deepEqual(week.groups[0].rows.map(r=>[r.sub.id,r.first,r.count,r.pending]), [
+    ['a','2026-10-07',2,1], ['last','2026-11-13',1,0],
+  ]);
+  assert.equal(week.groups[0].required,5700n);
+  assert.equal(bookingPlan(state, 90, NOW).count,6);
+  assert.throws(()=>bookingPlan(state, 365, NOW),RangeError);
+  assert.deepEqual(state,before);
+});
+
+test('booking plan aggregates multiple charges per account and keeps different currencies independent', () => {
+  const state = fixture([
+    subscription('a', {amount:6800}), subscription('b', {amount:5100}),
+    subscription('jpy', {accountId:'yen',currency:'JPY',amount:30}),
+  ], [account(),account('yen',{currency:'JPY',cnyRate:'0.05',openingBalance:50000})]);
+  const plan = bookingPlan(state,30,NOW);
+  assert.deepEqual(plan.groups.map(g=>[g.currency,g.required,g.shortfall]),[
+    ['CNY',11900n,1900n],['JPY',30n,0n],
+  ]);
+  assert.equal(plan.groups[0].rows[0].pending,1);
+});
+
+test('booking plan follows end-of-month rules and recorded occurrence keys across leap February', () => {
+  const state = fixture([subscription('m',{startDate:'2024-01-31',billingDay:31})], [account()], [
+    transaction('paid','expense',1900,'cash','2024-01-31',{subscriptionId:'m',occurrenceKey:'m:2024-01'}),
+  ]);
+  const plan = bookingPlan(state,30,new Date('2024-01-31T01:00:00Z'));
+  assert.equal(plan.through,'2024-02-29');
+  assert.equal(plan.count,1);
+  assert.equal(plan.groups[0].rows[0].first,'2024-02-29');
 });

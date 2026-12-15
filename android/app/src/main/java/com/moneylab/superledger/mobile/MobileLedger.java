@@ -38,9 +38,13 @@ public final class MobileLedger {
         bounded(BigInteger.valueOf(units), "金额"); return new BigDecimal(BigInteger.valueOf(units), decimals(code)).stripTrailingZeros().toPlainString();
     }
     public static String formatMoney(long units, String code) throws Exception {
-        bounded(BigInteger.valueOf(units), "金额"); int precision = decimals(code);
-        String raw = new BigDecimal(BigInteger.valueOf(units), precision).toPlainString();
-        if (code.equals("USDT")) raw = amountInput(units, code);
+        bounded(BigInteger.valueOf(units), "金额");
+        return formatTotal(units, code);
+    }
+    /** A total for many outstanding periods is not a single bookable amount. */
+    static String formatTotal(long units, String code) throws Exception {
+        BigDecimal exact = BigDecimal.valueOf(units, decimals(code));
+        String raw = (code.equals("USDT") ? exact.stripTrailingZeros() : exact).toPlainString();
         String[] parts = raw.split("\\."); parts[0] = parts[0].replaceAll("(?<=\\d)(?=(\\d{3})+$)", ",");
         return (code.equals("CNY") ? "¥" : code) + " " + parts[0] + (parts.length == 2 ? "." + parts[1] : "");
     }
@@ -165,7 +169,22 @@ public final class MobileLedger {
     public static JSONObject dailySummary(JSONObject state,String today) throws Exception {return summary(state,today,today);}
     public static JSONObject monthlySummary(JSONObject state,String month,String today) throws Exception {if(!isValidDate(month+"-01"))throw new Exception("统计月份无效");JSONObject result=summary(state,month+"-",today);long budget=state.getJSONObject("settings").getLong("monthlyBudget");return result.put("budget",budget).put("remaining",budget-result.getLong("expense"));}
     public static String addMonthsDue(String start,int index,int billingDay) throws Exception {date(start);if(index<0||index>3599||billingDay<1||billingDay>31)throw new Exception("订阅扣款月份无效");if(index==0)return start;YearMonth month=YearMonth.from(LocalDate.parse(start)).plusMonths(index);if(month.getYear()>2199)throw new Exception("订阅日期超过支持范围");return month.atDay(Math.min(billingDay,month.lengthOfMonth())).toString();}
-    private static JSONArray dueDates(JSONObject sub,String today) throws Exception {date(today);JSONArray dates=new JSONArray();String start=sub.getString("startDate");if(start.compareTo(today)>0)return dates;if(!sub.getBoolean("recurring"))return dates.put(start);YearMonth first=YearMonth.from(LocalDate.parse(start)),last=YearMonth.from(LocalDate.parse(today));int count=(last.getYear()-first.getYear())*12+last.getMonthValue()-first.getMonthValue();for(int i=0;i<=count;i+=intervalMonths(sub)){String due=addMonthsDue(start,i,sub.getInt("billingDay"));if(due.compareTo(today)<=0)dates.put(due);}return dates;}
+    /** Shared by actual bookings and the read-only preview. The end day is inclusive. */
+    static JSONArray dueDates(JSONObject sub, String through) throws Exception {
+        date(through);
+        JSONArray dates = new JSONArray();
+        String start = sub.getString("startDate");
+        if (start.compareTo(through) > 0) return dates;
+        dates.put(start);
+        if (!sub.getBoolean("recurring")) return dates;
+        int interval = intervalMonths(sub), day = sub.getInt("billingDay");
+        YearMonth first = YearMonth.from(LocalDate.parse(start)), last = YearMonth.from(LocalDate.parse(through));
+        for (YearMonth month = first.plusMonths(interval); !month.isAfter(last); month = month.plusMonths(interval)) {
+            String due = month.atDay(Math.min(day, month.lengthOfMonth())).toString();
+            if (due.compareTo(through) <= 0) dates.put(due);
+        }
+        return dates;
+    }
     private static Set<String> strings(JSONArray values) throws Exception {Set<String> result=new java.util.TreeSet<>();for(int i=0;i<values.length();i++)result.add(values.getString(i));return result;}
     public static int subscriptionDueHour(JSONObject sub,String due) throws Exception {
         String field=due.substring(0,7).equals(sub.getString("startDate").substring(0,7))?"startHour":"billingHour";

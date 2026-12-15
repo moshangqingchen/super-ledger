@@ -367,3 +367,19 @@ test('frequent entry presets fill only title/category/account, escape text and f
   assert.equal(ctx.activeForm.shortcutButtons.length, 0);
   assert.ok(ctx.activeForm.elements.toAccountId, 'the existing two-account transfer form is preserved');
 });
+
+test('repeat entry starts a new editable bill using today and the current account rate', async () => {
+  const tx = expense('old', {accountId:'usd',currency:'USD',cnyRate:'6.9',amount:125,title:'地铁'});
+  const {ctx, submit} = renderer(fixture([tx]));
+  ctx.repeatEntry('old');
+  assert.equal(ctx.activeForm.dataset.id,'');
+  assert.equal(ctx.activeForm.elements.date.value,'2026-11-09');
+  assert.equal(ctx.activeForm.elements.amount.value,'1.25');
+  assert.equal(ctx.activeForm.elements.cnyRate.value,'7.2');
+  assert.equal(ctx.state.transactions.length,1);
+  await submit();
+  assert.equal(ctx.state.transactions.length,2);
+  assert.equal(ctx.state.transactions[0].cnyRate,'6.9');
+  assert.equal(ctx.state.transactions[1].title,'地铁');
+  assert.equal(ctx.state.transactions[1].cnyRate,'7.2');
+});

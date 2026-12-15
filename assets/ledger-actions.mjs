@@ -14,8 +14,8 @@ export function adjustedGoalSaved(saved, value, mode = 'deposit') {
 
 /** Keep only the deleted record and its links, never an entire stale ledger. */
 export function captureDeletion(state, kind, id) {
+  if (!Object.hasOwn(collections, kind)) throw new Error('该记录不支持撤销');
   const key = collections[kind];
-  if (!key) throw new Error('该记录不支持撤销');
   const index = state[key].findIndex(record => record.id === id);
   if (index < 0) throw new Error('记录已被移除，请刷新后重试');
   return {
@@ -37,13 +37,16 @@ export function restoreDeletion(state, deletion) {
   const before = next[key].findIndex(item => item.id === beforeId);
   const position = after >= 0 ? after : before >= 0 ? before + 1 : Math.min(index, next[key].length);
   next[key].splice(position, 0, structuredClone(record));
-  for (const link of links) {
-    const tx = next.transactions.find(item => item.id === link.id);
-    // A separately deleted bill stays deleted. Restore only the removed linkage.
-    if (!tx) continue;
-    if (tx.subscriptionId || tx.occurrenceKey) throw new Error('相关账单的订阅关联已改变，无法撤销');
-    tx.subscriptionId = link.subscriptionId;
-    if (link.occurrenceKey !== undefined) tx.occurrenceKey = link.occurrenceKey;
+  if (links.length) {
+    // Walk the current bills once. Independently removed bills must stay deleted.
+    const linksById = new Map(links.map(link => [link.id, link]));
+    for (const tx of next.transactions) {
+      const link = linksById.get(tx.id);
+      if (!link) continue;
+      if (tx.subscriptionId || tx.occurrenceKey) throw new Error('相关账单的订阅关联已改变，无法撤销');
+      tx.subscriptionId = link.subscriptionId;
+      if (link.occurrenceKey !== undefined) tx.occurrenceKey = link.occurrenceKey;
+    }
   }
   validateState(next);
   return next;

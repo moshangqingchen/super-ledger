@@ -75,6 +75,17 @@ public final class LedgerStore {
     public static JSONObject copy(JSONObject input) throws Exception { return new JSONObject(input.toString()); }
     public static JSONArray copyArray(JSONArray input) throws Exception { return new JSONArray(input.toString()); }
     public synchronized JSONObject snapshot() throws Exception { return copy(data).put("captureError", captureError); }
+    /** Keep the backup, deduplication history and server copy out of view hierarchies. */
+    synchronized JSONObject screenSnapshot() throws Exception {
+        JSONObject screen = new JSONObject();
+        for (String key : new String[]{"state", "bookId", "operations", "pending", "conflicts",
+                "lastSyncAt", "lastCaptureAt", "captureEnabled", "screenCaptureEnabled", "sources", "mappings"}) {
+            if (data.has(key)) screen.put(key, data.get(key));
+        }
+        return copy(screen).put("captureError", captureError);
+    }
+    synchronized JSONObject stateSnapshot() throws Exception { return copy(state()); }
+    synchronized byte[] backupBytes() { return data.toString().getBytes(StandardCharsets.UTF_8); }
     public synchronized void captureFailed() { captureError = "付款通知保存失败，请检查手机可用存储并重新打开应用。已有账本保留，失败的通知可能需要手动补记。"; }
     public synchronized boolean isSyncing() { return syncing; }
     public synchronized void startSync() throws Exception { if (syncing) throw new Exception("正在同步，请稍候"); syncing = true; }
@@ -196,20 +207,54 @@ public final class LedgerStore {
     public synchronized void saveGoal(JSONObject input) throws Exception {requireIdle();change(()->{JSONObject value=mergedRecord("goal",input,"goal_");defaultValue(value,"color","#c7dfa2");defaultValue(value,"saved",0);if(value.opt("deadline") instanceof String&&value.getString("deadline").isEmpty())value.remove("deadline");queueRecord("goal",value.getString("id"),value);promoteSchema();MobileLedger.validateState(state());});}
     public synchronized void deleteGoal(String id) throws Exception {requireIdle();change(()->{if(getRecord(state(),"goal",id)!=null)queueRecord("goal",id,null);MobileLedger.validateState(state());});}
     public synchronized void saveSettings(JSONObject input) throws Exception {requireIdle();change(()->{JSONObject value=MobileLedger.merge(state().getJSONObject("settings"),input);for(String field:new String[]{"categoryBudgets","customCategories"})if(input.has(field)&&input.isNull(field))value.remove(field);JSONObject budgets=value.optJSONObject("categoryBudgets"),custom=value.optJSONObject("customCategories");if(budgets!=null&&budgets.length()==0)value.remove("categoryBudgets");if(custom!=null&&custom.length()==2&&custom.optJSONArray("expense")!=null&&custom.optJSONArray("income")!=null&&custom.getJSONArray("expense").length()==0&&custom.getJSONArray("income").length()==0)value.remove("customCategories");queueRecord("settings","settings",value);promoteSchema();MobileLedger.validateState(state());});}
+    /** Form preview and commit must skip the same historical dates when a plan changes. */
+    static JSONObject prepareSchedule(JSONObject old, JSONObject candidate, JSONArray transactions, ZonedDateTime now) throws Exception {
+        JSONObject value = copy(candidate);
+        if (MobileLedger.intervalMonths(value) == 1 || !value.getBoolean("recurring")) value.remove("intervalMonths");
+        // History belongs to the ledger, never to user-editable form fields.
+        value.put("processedOccurrences", old == null ? new JSONArray() : copyArray(old.getJSONArray("processedOccurrences")));
+        if (old == null) {
+            value.remove("expiryRenewal");
+            return value;
+        }
+        if (old.has("expiryRenewal")) value.put("expiryRenewal", copy(old.getJSONObject("expiryRenewal")));
+        else value.remove("expiryRenewal");
+        boolean intervalChanged = old.getBoolean("recurring") != value.getBoolean("recurring")
+                || MobileLedger.intervalMonths(old) != MobileLedger.intervalMonths(value);
+        if (intervalChanged || !old.optString("expiresOn").equals(value.optString("expiresOn"))) {
+            value = MobileLedger.resetSubscriptionExpiry(value, transactions);
+        }
+        String today = now.toLocalDate().toString();
+        if (intervalChanged) value = MobileLedger.changeSubscriptionInterval(value, MobileLedger.intervalMonths(value), today);
+        if (!old.getBoolean("active") && value.getBoolean("active")) {
+            value.put("active", false);
+            value = MobileLedger.setSubscriptionActive(value, true, today, now.getHour());
+        }
+        return value;
+    }
+
     public synchronized void saveSubscription(JSONObject input) throws Exception {
-        requireIdle();change(()->{JSONObject value=mergedRecord("subscription",input,"sub_"),old=getRecord(state(),"subscription",value.getString("id"));JSONObject account=getRecord(state(),"account",value.optString("accountId"));if(account==null)throw new Exception("请选择订阅扣款账户");value.put("currency",MobileLedger.currency(account)).put("category","会员订阅");defaultValue(value,"active",true);defaultValue(value,"recurring",true);defaultValue(value,"color","#8bc8ab");defaultValue(value,"icon","repeat");defaultValue(value,"tier","");defaultValue(value,"billingDay",Integer.parseInt(value.getString("startDate").substring(8)));
-            if(value.has("intervalMonths")&&MobileLedger.intervalMonths(value)==1)value.remove("intervalMonths");
-            if(!value.getBoolean("recurring"))value.remove("intervalMonths");
-            boolean intervalChanged=old!=null&&MobileLedger.intervalMonths(old)!=MobileLedger.intervalMonths(value);
-            // Billing history is not user-editable; retaining it prevents deleted charges being recreated.
-            value.put("processedOccurrences",old==null?new JSONArray():copyArray(old.getJSONArray("processedOccurrences")));
-            if(old!=null&&old.has("expiryRenewal"))value.put("expiryRenewal",copy(old.getJSONObject("expiryRenewal")));else value.remove("expiryRenewal");
-            if(old!=null&&(!old.optString("expiresOn").equals(value.optString("expiresOn"))||old.getBoolean("recurring")!=value.getBoolean("recurring")||intervalChanged))
-                value=MobileLedger.resetSubscriptionExpiry(value,state().getJSONArray("transactions"));
-            ZonedDateTime now=MobileLedger.beijingDateTime(System.currentTimeMillis());
-            if(intervalChanged)value=MobileLedger.changeSubscriptionInterval(value,MobileLedger.intervalMonths(value),now.toLocalDate().toString());
-            if(old!=null&&!old.getBoolean("active")&&value.getBoolean("active")){value.put("active",false);value=MobileLedger.setSubscriptionActive(value,true,now.toLocalDate().toString(),now.getHour());}
-            queueRecord("subscription",value.getString("id"),value);promoteSchema();MobileLedger.validateState(state());applyRecurringInternal(now.toLocalDate().toString(),now.getHour());});
+        requireIdle();
+        change(() -> {
+            JSONObject value = mergedRecord("subscription", input, "sub_");
+            JSONObject old = getRecord(state(), "subscription", value.getString("id"));
+            JSONObject account = getRecord(state(), "account", value.optString("accountId"));
+            if (account == null) throw new Exception("请选择订阅扣款账户");
+            value.put("currency", MobileLedger.currency(account)).put("category", "会员订阅");
+            defaultValue(value, "active", true);
+            defaultValue(value, "recurring", true);
+            defaultValue(value, "color", "#8bc8ab");
+            defaultValue(value, "icon", "repeat");
+            defaultValue(value, "tier", "");
+            if (!MobileLedger.isValidDate(value.optString("startDate"))) throw new Exception("首次扣账日期无效");
+            defaultValue(value, "billingDay", Integer.parseInt(value.getString("startDate").substring(8)));
+            ZonedDateTime now = MobileLedger.beijingDateTime(System.currentTimeMillis());
+            value = prepareSchedule(old, value, state().getJSONArray("transactions"), now);
+            queueRecord("subscription", value.getString("id"), value);
+            promoteSchema();
+            MobileLedger.validateState(state());
+            applyRecurringInternal(now.toLocalDate().toString(), now.getHour());
+        });
     }
     public synchronized void deleteSubscription(String id) throws Exception {
         requireIdle();change(()->{if(getRecord(state(),"subscription",id)==null)return;queueRecord("subscription",id,null);
@@ -227,7 +272,17 @@ public final class LedgerStore {
         ZonedDateTime now=MobileLedger.beijingDateTime(System.currentTimeMillis());
         applyRecurringInternal(now.toLocalDate().toString(),now.getHour());
     }
-    private void persistRecurring(String date,int currentHour) throws Exception {if(hasBlockingConflicts())return;JSONObject previous=copy(data);try{applyRecurringInternal(date,currentHour);if(!same(previous,data))persist();}catch(Exception error){data=previous;throw error;}}
+    private void persistRecurring(String date,int currentHour) throws Exception {
+        if (state().getJSONArray("subscriptions").length() == 0 || hasBlockingConflicts()) return;
+        JSONObject previous = copy(data);
+        try {
+            applyRecurringInternal(date, currentHour);
+            if (!same(previous, data)) persist();
+        } catch (Exception error) {
+            data = previous;
+            throw error;
+        }
+    }
     private void persistRecurring() throws Exception {ZonedDateTime now=MobileLedger.beijingDateTime(System.currentTimeMillis());persistRecurring(now.toLocalDate().toString(),now.getHour());}
     public synchronized void applyRecurring(String date) throws Exception {requireIdle();persistRecurring(date,23);}
     public synchronized void applyRecurring() throws Exception {requireIdle();persistRecurring();}
@@ -339,13 +394,23 @@ public final class LedgerStore {
         JSONObject state = MobileLedger.upgradeLegacyState(response.getJSONObject("state")); MobileLedger.validateState(state);
         Set<String> accepted = new HashSet<>(); JSONArray ack = response.optJSONArray("accepted"); if (ack == null) throw new Exception("同步确认列表缺失");
         Set<String> sent = new HashSet<>(); JSONArray sentOps = sentRequest.getJSONArray("operations"); for (int i = 0; i < sentOps.length(); i++) sent.add(sentOps.getJSONObject(i).getString("id"));
-        for (int i = 0; i < ack.length(); i++) { String id = ack.getString(i); if (!sent.contains(id)) throw new Exception("电脑返回了未知的同步确认"); accepted.add(id); }
+        for (int i = 0; i < ack.length(); i++) {
+            String id = ack.getString(i);
+            if (!sent.contains(id) || !accepted.add(id)) throw new Exception("电脑返回了未知或重复的同步确认");
+        }
+        // A partial ACK is valid. A conflicting ACK could silently discard an unsynced edit.
+        JSONArray returned = response.has("conflicts") ? response.getJSONArray("conflicts") : new JSONArray();
+        Set<String> returnedIds = new HashSet<>();
+        for (int i = 0; i < returned.length(); i++) {
+            String id = returned.getJSONObject(i).getString("operationId");
+            if (!sent.contains(id) || accepted.contains(id) || !returnedIds.add(id))
+                throw new Exception("电脑返回的冲突与本次同步不匹配，手机修改已保留");
+        }
         change(() -> {
             JSONObject fallback=copy(data.getJSONObject("state"));data.put("bookId", bookId).put("serverState",copy(state));
             JSONArray operations = data.getJSONArray("operations");
             for (int i = operations.length() - 1; i >= 0; i--) if (accepted.contains(operations.getJSONObject(i).getString("id"))) operations.remove(i);
-            JSONArray mergedConflicts = new JSONArray(), returned = response.optJSONArray("conflicts") == null ? new JSONArray() : response.getJSONArray("conflicts"), previousConflicts = data.getJSONArray("conflicts");
-            Set<String> returnedIds = new HashSet<>(); for (int i = 0; i < returned.length(); i++) returnedIds.add(returned.getJSONObject(i).optString("operationId"));
+            JSONArray mergedConflicts = new JSONArray(), previousConflicts = data.getJSONArray("conflicts");
             for (int i = 0; i < previousConflicts.length(); i++) {
                 JSONObject conflict = previousConflicts.getJSONObject(i); String id = conflict.optString("operationId"); int operationIndex = findIndex(operations, id);
                 if (!accepted.contains(id) && !returnedIds.contains(id) && operationIndex >= 0) {
@@ -396,9 +461,16 @@ public final class LedgerStore {
             applyRecurringInternal();
         });
     }
+    private void detachBook() throws Exception {
+        data.put("bookId", JSONObject.NULL).put("state", MobileLedger.emptyState())
+                .put("operations", new JSONArray()).put("conflicts", new JSONArray()).put("mappings", new JSONObject());
+        data.remove("serverState");
+        data.remove("lastSyncAt");
+        data.remove("lastSummary");
+    }
     public synchronized void reconnectEmpty() throws Exception {
         requireIdle(); if (data.getJSONArray("operations").length() > 0) throw new Exception("还有未同步修改，请先同步或处理冲突，不能切换账本");
-        change(() -> { data.put("bookId", JSONObject.NULL).put("state", MobileLedger.emptyState()).put("conflicts", new JSONArray()).put("mappings", new JSONObject());data.remove("serverState"); });
+        change(this::detachBook);
     }
     /** Called only after an explicit user export and recovery confirmation. */
     public synchronized void archiveForReconnect() throws Exception {
@@ -413,7 +485,7 @@ public final class LedgerStore {
                 JSONObject transaction = copy(record(operation)); transaction.put("id", "mob_" + UUID.randomUUID()).put("accountId", "").put("toAccountId",""); transaction.remove("subscriptionId"); transaction.remove("occurrenceKey");
                 pending.put(new JSONObject().put("id", UUID.randomUUID().toString()).put("transaction", transaction).put("reason", "从旧账本保留的未同步修改，请核对新账本是否已有此笔，并重新选择账户").put("snippet", "旧操作已存档，只有你确认后才会提交到新账本。").put("sourcePackage", "旧账本"));
             }
-            data.put("bookId", JSONObject.NULL).put("state", MobileLedger.emptyState()).put("operations", new JSONArray()).put("conflicts", new JSONArray()).put("mappings", new JSONObject());data.remove("serverState");
+            detachBook();
         });
     }
 }

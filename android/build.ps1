@@ -1,7 +1,8 @@
 ﻿param(
   [switch]$Check,
-    [string]$VersionName = '1.3.15',
-    [int]$VersionCode = 10315
+  [switch]$CompileOnly,
+  [string]$VersionName = '1.4.1',
+  [int]$VersionCode = 10401
 )
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -58,7 +59,7 @@ $Gen = Join-Path $Build 'generated'
 $Classes = Join-Path $Build 'classes'
 $Dex = Join-Path $Build 'dex'
 $Release = Join-Path $Root 'release'
-New-Item -ItemType Directory -Force -Path $Build,$Gen,$Classes,$Dex,$Release | Out-Null
+New-Item -ItemType Directory -Force -Path $Build,$Gen,$Classes,$Dex | Out-Null
 $Compiled = Join-Path $Build 'resources.zip'
 $Unsigned = Join-Path $Build 'unsigned.apk'
 $Aligned = Join-Path $Build 'aligned.apk'
@@ -78,6 +79,12 @@ Run $Jar @('--create','--file',$ClassesJar,'-C',$Classes,'.')
 Run $Java @('-cp',$D8,'com.android.tools.r8.D8','--release','--min-api','26','--lib',$AndroidJar,'--output',$Dex,$ClassesJar,$Zxing)
 foreach($DexFile in Get-ChildItem -LiteralPath $Dex -Filter '*.dex') { Run $Jar @('--update','--file',$Unsigned,'-C',$Dex,$DexFile.Name) }
 Run $Zipalign @('-f','-P','16','4',$Unsigned,$Aligned)
+if($CompileOnly) {
+  Run $Zipalign @('-c','-P','16','4',$Aligned)
+  Write-Output ('Unsigned verification build: '+(Join-Path $ActualRoot ('build\'+$RunId+'\aligned.apk')))
+  return
+}
+New-Item -ItemType Directory -Force -Path $Release | Out-Null
 
 # Keep this private directory when moving the project: the same signing identity
 # is required for installing updates without deleting the app's local ledger.

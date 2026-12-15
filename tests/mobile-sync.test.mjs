@@ -20,6 +20,36 @@ function put(transaction, base = null, extra = {}) { return { id: randomUUID(), 
 const deviceId = randomUUID();
 function request(state, operations = [], extra = {}) { return { requestId: randomUUID(), deviceId, deviceName: '模拟 vivo X200 Ultra', bookId: state._mobileSync.bookId, operations, ...extra }; }
 
+test('prefer a physical wireless interface while retaining an explicit wired or virtual choice', () => {
+  const entry = address => ({ address, family: 'IPv4', internal: false });
+  const choices = networkChoices({
+    Ethernet: [entry('192.168.1.10')],
+    'Virtual Wi-Fi': [entry('172.22.1.1')],
+    'Wi-Fi': [entry('192.168.2.10'), entry('192.168.2.10'), entry('8.8.8.8')],
+    Loopback: [{ ...entry('10.0.2.2'), internal: true }],
+  });
+  assert.deepEqual(choices.map(choice => [choice.label, choice.virtual]), [['Wi-Fi', false], ['Ethernet', false], ['Virtual Wi-Fi', true]]);
+});
+
+test('malformed mobile charges neither abort valid siblings nor leak processed dates from rejected candidates', () => {
+  const state = ledger();
+  state.schemaVersion = 3;
+  state.subscriptions.push({
+    id: 's', name: '订阅', amount: 2800, accountId: 'wallet', category: '会员订阅', startDate: '2026-11-01',
+    billingDay: 1, recurring: true, active: true, color: '#123456', icon: 'music', processedOccurrences: [],
+  });
+  const before = structuredClone(state);
+  const charge = tx({ id: 'rec_s_202611', subscriptionId: 's', occurrenceKey: 's:2026-11', date: '2026-11-01' });
+  const valid = put(tx());
+  const operations = [put({ ...charge, date: 20261101 }), put({ ...charge, amount: 2.5 }), valid];
+  const result = mergeMobileOperations(state, request(state, operations, { protocolVersion: 2, supportedSchemaVersion: 4 }), new Date('2026-11-04T10:00:00Z'));
+  assert.deepEqual(result.accepted, [valid.id]);
+  assert.equal(result.conflicts.length, 2);
+  assert.equal(Object.keys(result.next._mobileSync.receipts).length, 1);
+  assert.deepEqual(result.next.subscriptions, before.subscriptions);
+  assert.deepEqual(state, before);
+});
+
 test('mobile merge adds, edits and deletes with durable exactly-once receipts including lost replies', () => {
   let state = ledger();
   const transaction = tx(), add = put(transaction);
@@ -108,11 +138,33 @@ test('session expiry removes its endpoint and cancelling an in-flight start cann
   assert.equal(started.active, true);
   now += 1001;
   assert.equal(sync.status().active, false);
+  assert.equal(sync.status().reason, 'expired');
   assert.equal(sync.status().qrPayload, null);
   const pending = sync.start(address);
   sync.stop();
   await assert.rejects(pending, /取消/);
   assert.equal(sync.status().active, false);
+});
+
+test('an interface change retires the old QR and requires explicit pairing on the new network', async t => {
+  const address = networkChoices().find(i => !i.virtual)?.address;
+  if (!address) { t.skip('No local RFC1918 interface available'); return; }
+  let choices = [{ address, label: 'Wi-Fi' }];
+  const sync = createMobileSync({ ensureBook() {}, synchronize() {}, interfaces: () => choices });
+  t.after(() => sync.stop());
+  const first = await sync.start();
+  assert.equal(first.host, address);
+  choices = [];
+  const unavailable = sync.status();
+  assert.equal(unavailable.active, false);
+  assert.equal(unavailable.reason, 'network-changed');
+  assert.equal(unavailable.qrPayload, null);
+  assert.deepEqual(unavailable.addresses, []);
+  choices = [{ address, label: 'Wi-Fi' }];
+  assert.equal(sync.status().active, false);
+  const restarted = await sync.start();
+  assert.equal(restarted.active, true);
+  assert.notEqual(JSON.parse(first.qrPayload).sessionId, JSON.parse(restarted.qrPayload).sessionId);
 });
 
 async function fixture(t, options = {}) {
@@ -134,8 +186,8 @@ async function fixture(t, options = {}) {
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     result.base = `http://127.0.0.1:${server.address().port}`;
   };
-  result.api = async (route, body, method = 'POST') => {
-    const response = await fetch(result.base + route, { method: body === undefined ? 'GET' : method, headers: { 'X-Ledger-Token': 'test-token', 'Content-Type': 'application/json', Connection: 'close' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  result.api = async (route, body, method = 'POST', headers = {}) => {
+    const response = await fetch(result.base + route, { method: body === undefined ? 'GET' : method, headers: { 'X-Ledger-Token': 'test-token', 'Content-Type': 'application/json', Connection: 'close', ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     return { status: response.status, body: await response.json() };
   };
   result.pair = async () => {
@@ -152,6 +204,58 @@ async function fixture(t, options = {}) {
   await result.start();
   return result;
 }
+
+test('delayed closing of another window cannot stop the latest pairing or display its QR', async t => {
+  const f = await fixture(t);
+  if (!f) return;
+  const call = (panel, action) => f.api('/api/mobile-sync/' + action, action === 'status' ? undefined : {}, 'POST', { 'X-Sync-Panel': panel });
+  const first = await call('first', 'start');
+  assert.equal(first.body.active, true);
+  const second = await call('second', 'start');
+  assert.equal(second.body.active, true);
+  for (const action of ['status', 'stop']) {
+    const { body } = await call('first', action);
+    assert.equal(body.reason, 'replaced');
+    assert.equal(body.active, false);
+    assert.equal(body.qrPayload, null);
+    assert.equal(body.lastResult, null);
+    const anonymous = await f.api('/api/mobile-sync/' + action, action === 'status' ? undefined : {});
+    assert.equal(anonymous.body.reason, 'replaced');
+    assert.equal(anonymous.body.qrPayload, null);
+  }
+  assert.equal((await call('bad id', 'stop')).status, 400);
+  assert.equal((await call('second', 'status')).body.qrPayload, second.body.qrPayload);
+  assert.equal((await call('second', 'stop')).body.active, false);
+});
+
+test('desktop shows session totals across batches and retries without changing phone acknowledgements', async t => {
+  const f = await fixture(t);
+  if (!f) return;
+  const initial = (await f.api('/api/state')).body;
+  initial.accounts = ledger().accounts;
+  await f.api('/api/state', { state: initial, expectedRevision: initial.revision }, 'PUT');
+  await f.pair();
+  const status = async () => (await f.api('/api/mobile-sync/status')).body;
+  const state = (await f.api('/api/state')).body;
+  const wrong = await f.sync(request(state, [], { bookId: randomUUID() }));
+  assert.equal(wrong.status, 409);
+  assert.match((await status()).lastError, /另一份账本/);
+  const original = tx(), add = put(original), unrelated = put(tx({ accountId: 'missing' }));
+  const first = request(state, [add, unrelated]);
+  const initialResult = await f.sync(first);
+  assert.equal(initialResult.body.summary.added, 1);
+  assert.equal(initialResult.body.conflicts.length, 1);
+  assert.equal((await f.sync(first)).body.summary.duplicates, 1);
+  const { body } = await f.sync(request(state, [put({ ...original, amount: 2400 }, original)]));
+  assert.deepEqual(body.summary, { added: 0, updated: 1, deleted: 0, duplicates: 0 });
+  const current = await status();
+  assert.equal(current.lastError, '');
+  assert.equal(current.lastResult.batches, 2);
+  assert.deepEqual(current.lastResult.summary, { added: 1, updated: 1, deleted: 0, duplicates: 0 });
+  assert.equal(current.lastResult.conflicts, 1);
+  await f.pair();
+  assert.equal((await status()).lastResult, null);
+});
 
 test('encrypted hourly sync advertises support, blocks older phones and waits for the Beijing hour', async t => {
   let current = new Date('2026-11-06T01:59:59Z');
@@ -214,7 +318,10 @@ test('real local transport encrypts ledger, restricts routes, persists receipts 
   assert.equal(retry.body.state.transactions.length, 1);
   state = (await f.api('/api/state')).body;
   assert.equal((await f.api('/api/import', { state, expectedRevision: state.revision })).status, 200);
-  assert.equal((await f.api('/api/mobile-sync/status')).body.active, false);
+  const retired = (await f.api('/api/mobile-sync/status')).body;
+  assert.equal(retired.active, false);
+  assert.equal(retired.reason, 'book-changed');
+  assert.equal(retired.lastResult, null);
   await f.pair();
   const mismatch = await f.sync({ ...req, requestId: randomUUID(), bookId: oldBook });
   assert.equal(mismatch.status, 409);

@@ -82,24 +82,6 @@
 .fx-source-errors p { margin: 0; }
 .fx-source-errors b { font-weight: 600; }
 .fx-privacy-note { margin: 15px 0 0; color: var(--muted); font-size: 11px; line-height: 1.9; }
-.currency-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  vertical-align: middle;
-  padding: 3px 7px;
-  margin-left: 6px;
-  border: 1px solid #e6e0f6;
-  border-radius: 6px;
-  background: #f3efff;
-  color: #6d58ba;
-  font-size: 11px;
-  font-weight: 650;
-  line-height: 1.5;
-  letter-spacing: .025em;
-  white-space: nowrap;
-}
 .account-cny-value {
   margin: -9px 0 17px;
   color: #80788e;
@@ -112,17 +94,6 @@
   color: #6f657d;
   font-weight: 550;
 }
-.currency-summary-note {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  color: #8b8298;
-  font-size: 11px;
-  line-height: 1.8;
-  margin: 9px 0 0;
-  letter-spacing: 0;
-}
-.currency-summary-note > svg { margin-top: 3px; }
 .transfer-receive-field {
   padding: 16px;
   border: 1px solid #ded7f3;
@@ -148,9 +119,7 @@
 .currency-fields[hidden],
 .currency-fields [hidden],
 .currency-hint[hidden],
-.currency-badge[hidden],
 .account-cny-value[hidden],
-.currency-summary-note[hidden],
 .transfer-receive-field[hidden],
 .transaction-fx-note[hidden] { display: none !important; }
 .fx-account-status[hidden],
@@ -161,8 +130,6 @@
   .currency-fields { grid-template-columns: minmax(0, 1fr); padding: 14px; gap: 12px; }
   .currency-fields .field,
   .currency-fields .currency-hint { grid-column: 1; }
-  .currency-badge { margin-left: 4px; padding: 2px 6px; }
-  .currency-summary-note { font-size: 11px; }
   .transfer-receive-field { padding: 13px; }
   .fx-rates-list { grid-template-columns: minmax(0, 1fr); }
   .fx-account-status { align-items: flex-start; }

@@ -196,6 +196,25 @@ for (const [from, to, paidDate, knownExpiry, currentExpiry] of [
   });
 }
 
+test('turning off monthly renewals from a stale phone cannot erase a paid desktop extension', () => {
+  const original = ledger();
+  const monthly = subscription({ expiresOn: '2024-01-31' });
+  delete monthly.intervalMonths;
+  original.subscriptions.push(monthly);
+  const phone = applyRecurring(original, '2024-01-31').state;
+  const desktop = applyRecurring(phone, '2024-02-29').state;
+  const baseline = phone.subscriptions[0];
+  const edited = prepareSubscriptionEdit(baseline, { ...baseline, recurring: false }, phone.transactions, '2024-03-01');
+  const edit = put('subscription', edited, baseline);
+  const result = mergeMobileOperations(desktop, request(desktop, [edit]), new Date('2024-03-01T02:00:00Z'));
+  assert.equal(result.accepted.length, 0);
+  assert.equal(result.conflicts.length, 1);
+  assert.match(result.conflicts[0].reason, /已自动续期/);
+  assert.equal(result.conflicts[0].canKeepPhone, false);
+  assert.deepEqual(result.next, desktop);
+  assert.equal(result.next.subscriptions[0].expiresOn, '2024-03-31');
+});
+
 test('concurrent automatic booking without an explicit expiry still permits a billing-cycle edit', () => {
   const original = ledger();
   const monthly = subscription({ startDate: '2024-01-01', billingDay: 1 });

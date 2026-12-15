@@ -202,22 +202,24 @@ test('large native bank subtotals render even when both individual balances reac
   assert.match(html, /¥ 14,000,000\.00/);
 });
 
-test('every bank and wallet theme defines its saturated glow token with a generic fallback', () => {
+test('every bank and wallet has a local illustration palette and a fallback without neon effects', () => {
   const css = readFileSync(new URL('../account-cards.css', import.meta.url), 'utf8');
-  const glows = {
-    icbc: '#ff5d4d', ccb: '#2f86e8', abc: '#17b894', cmb: '#ff3f78',
-    boc: '#d8345b', bocom: '#4f68e8', psbc: '#5fae3c', pingan: '#ff9a2e',
-    wechat: '#22d07d', alipay: '#2f9dff', apple: '#9aa6b8',
-    virtual: '#9a6bff', cash: '#f2b23a', generic: '#7c8cff',
-  };
   for (const theme of [...bankCatalog.map(bank => bank.id), 'wechat', 'alipay', 'apple', 'virtual', 'cash', 'generic']) {
     const rule = css.match(new RegExp(`\\[data-account-theme="${theme}"\\]\\s*\\{([^}]+)\\}`));
     assert.ok(rule, `${theme} has an explicit theme rule`);
-    assert.match(rule[1], new RegExp(`--card-glow\\s*:\\s*${glows[theme]}\\s*[;}]?`, 'i'));
+    for (const key of ['ink', 'tint', 'pigment']) assert.match(rule[1], new RegExp(`--card-${key}\\s*:\\s*#[a-f0-9]{6}\\b`, 'i'));
   }
-  const fallback = css.match(/\[data-account-theme\]\s*\{([^}]+)\}/);
-  assert.ok(fallback, 'unknown themes have a fallback rule');
-  assert.match(fallback[1], /--card-glow\s*:\s*#7c8cff\b/i);
+  assert.match(css, /\[data-account-theme\]\s*\{[^}]*--card-pigment:/);
+  assert.doesNotMatch(css, /--card-glow|bank-rings|scan-orb|gift-bow|mask-image/);
+});
+
+test('hidden mode omits all numeric balances and debt hints including bank and foreign totals', () => {
+  const accounts = [account('a', { openingBalance: -12345 }), account('b', { currency: 'USD', openingBalance: 6789 })];
+  for (const view of ['banks', 'cards']) {
+    const html = render(accounts, { hidden: true, expandedBanks: new Set(['boc']), view, cnyBalances: { a: -12345, b: 47523 } });
+    assert.doesNotMatch(html, /is-negative|包含负余额|123\.45|67\.89|475\.23|351\.78/);
+    assert.match(html, /class="money">••••••/);
+  }
 });
 
 test('all seven account kinds have distinct hidden native ornaments and bank summaries reuse the bank ornament', () => {

@@ -131,6 +131,34 @@ test('annual to monthly edits skip all elapsed new-grid dates but permit today e
   assert.equal(result.state.schemaVersion, 4);
 });
 
+test('enabling monthly renewal for a one-time purchase never backfills the time before enrollment', () => {
+  const state = fixture();
+  Object.assign(state.subscriptions[0], { recurring: false, expiresOn: '2024-06-30' });
+  const paid = applyRecurring(state, '2024-01-31').state;
+  const previous = paid.subscriptions[0];
+  const next = prepareSubscriptionEdit(previous, { ...previous, recurring: true }, paid.transactions, '2024-06-30');
+  assert.equal(nextSubscriptionDue(next, '2024-06-30'), '2024-06-30');
+  assert.deepEqual(previous.processedOccurrences, ['music:2024-01']);
+  paid.subscriptions[0] = next;
+  const result = applyRecurring(paid, '2024-06-30');
+  assert.deepEqual(result.state.transactions.map(tx => tx.date), ['2024-01-31', '2024-06-30']);
+  assert.equal(result.state.subscriptions[0].expiresOn, '2024-07-30');
+  assert.deepEqual(result.state.subscriptions[0].expiryRenewal.baselineOccurrences, ['music:2024-01']);
+  assert.equal(applyRecurring(result.state, '2024-06-30').added.length, 0);
+});
+
+test('switching monthly renewal off keeps earned expiry and removes inapplicable renewal metadata', () => {
+  const state = fixture();
+  state.subscriptions[0].expiresOn = '2024-01-31';
+  const paid = applyRecurring(state, '2024-03-31').state;
+  const previous = paid.subscriptions[0];
+  const next = prepareSubscriptionEdit(previous, { ...previous, recurring: false }, paid.transactions, '2024-04-30');
+  assert.equal(next.expiresOn, '2024-04-30');
+  assert.equal(Object.hasOwn(next, 'expiryRenewal'), false);
+  paid.subscriptions[0] = next;
+  assert.deepEqual(applyRecurring(paid, '2025-01-01').state, paid);
+});
+
 test('changing intervals preserves deleted paid markers and does not fabricate skipped payments or expiry', () => {
   const state = fixture(12);
   state.subscriptions[0].processedOccurrences = ['music:2024-01', 'music:2024-02'];

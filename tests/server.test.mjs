@@ -135,6 +135,36 @@ test('local endpoints reject cross-site access and keep data and server source p
   assert.deepEqual(await exported.json(), await readState(fixture));
 });
 
+test('only public UI assets revalidate with entity tags, never dynamic ledger or pairing responses', async t => {
+  const { base } = await startFixture(t);
+  for (const route of ['/', '/mobile-sync-ui.js', '/mobile-sync.css', '/assets/app-icon.png']) {
+    const url = base + route;
+    const first = await fetch(url);
+    const size = (await first.arrayBuffer()).byteLength;
+    const tag = first.headers.get('etag');
+    assert.ok(tag);
+    assert.equal(first.headers.get('cache-control'), 'no-cache');
+    const head = await fetch(url, { method: 'HEAD' });
+    assert.equal(head.headers.get('etag'), tag);
+    assert.equal(Number(head.headers.get('content-length')), size);
+    assert.equal(await head.text(), '');
+    const hit = await fetch(url, { headers: { 'If-None-Match': '"other", ' + tag } });
+    assert.equal(hit.status, 304);
+    assert.equal(await hit.text(), '');
+    const miss = await fetch(url, { headers: { 'If-None-Match': '"stale"' } });
+    assert.equal(miss.status, 200);
+    assert.equal((await miss.arrayBuffer()).byteLength, size);
+  }
+  for (const route of ['/api/state', '/api/mobile-sync/status', '/api/export']) {
+    const response = await fetch(base + route, { headers: { 'If-None-Match': '*' } });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal(response.headers.has('etag'), false);
+    await response.json();
+  }
+  assert.equal((await fetch(base + '/assets/update-public-key.pem')).status, 404);
+});
+
 test('data directory lock spans ports, releases on close, and never removes an active PID lock', async t => {
   const fixture = await startFixture(t);
   const otherPort = await availablePort();

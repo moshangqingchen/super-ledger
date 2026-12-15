@@ -4,13 +4,20 @@ import path from 'node:path';
 import net from 'node:net';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { makeEmptyState, makeInitialState, validateState, applyRecurring, beijingDateTime, subscriptionIntervalMonths, prepareSubscriptionEdit } from './engine.mjs';
+import { makeEmptyState, makeInitialState, validateState, applyRecurring, beijingDateTime, subscriptionCycleChanged, prepareSubscriptionEdit } from './engine.mjs';
 import { createRateService } from './exchange-rates.mjs';
 import { accountCurrency } from './currencies.mjs';
 import { createMobileSync, newSyncMetadata, checkedMetadata, mergeMobileOperations } from './mobile-sync.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const MAX_BODY = 2 * 1024 * 1024;
+const STATIC_FILES = new Set([
+  'index.html', 'app.js', 'styles.css', 'dashboard.css', 'fresh-ui.css', 'ledger-ui.css',
+  'icon-select.js', 'icon-select.css', 'update-ui.js', 'update-ui.css', 'mobile-sync-ui.js', 'mobile-sync.css',
+  'currencies.mjs', 'currency-ui.css', 'engine.mjs', 'subscription-catalog.mjs', 'subscription-overview.mjs',
+  'subscription-chart.js', 'subscription-polish.css', 'account-presets.mjs', 'bank-catalog.mjs',
+  'account-groups.mjs', 'account-cards.js', 'account-cards.css',
+]);
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -21,6 +28,42 @@ const MIME = {
 
 function fail(status, message, detail = {}) {
   return Object.assign(new Error(message), { status, detail });
+}
+
+async function serveStatic(route, request, response) {
+  let relative;
+  try { relative = decodeURIComponent(route === '/' ? '/index.html' : route).slice(1); }
+  catch { throw fail(400, '无效的文件地址。'); }
+  if (!STATIC_FILES.has(relative) && !relative.startsWith('assets/')) throw fail(404, '没有找到此文件。');
+  if (relative.includes('\\') || relative.includes('\0') || relative.split('/').some(part => part.startsWith('.'))) throw fail(404, '没有找到此文件。');
+  const mime = MIME[path.extname(relative).toLowerCase()];
+  if (!mime) throw fail(404, '没有找到此文件。');
+  const filename = path.resolve(ROOT, relative);
+  if (!filename.startsWith(`${ROOT}${path.sep}`)) throw fail(404, '没有找到此文件。');
+
+  // Avoid blocking ledger writes on artwork reads. Revalidate static assets
+  // on reload, without reading the file for a HEAD or a cache hit.
+  const stats = await fs.promises.stat(filename).catch(() => null);
+  if (!stats?.isFile()) throw fail(404, '没有找到此文件。');
+  response.setHeader('Cache-Control', 'no-cache');
+  if (stats.mtimeMs > 0) {
+    const tag = `"${stats.size}-${stats.mtimeMs}"`;
+    response.setHeader('ETag', `W/${tag}`);
+    const candidates = request.headers['if-none-match']?.split(',').map(value => value.trim().replace(/^W\//, ''));
+    if (candidates?.includes(tag) || candidates?.includes('*')) {
+      response.writeHead(304);
+      response.end();
+      return;
+    }
+  }
+  const file = request.method === 'HEAD' ? undefined : await fs.promises.readFile(filename).catch(() => {
+    throw fail(404, '没有找到此文件。');
+  });
+  response.writeHead(200, {
+    'Content-Type': mime,
+    'Content-Length': file?.length ?? stats.size,
+  });
+  response.end(file);
 }
 
 function parseBody(request) {
@@ -290,16 +333,22 @@ export async function createLedgerServer({ port = 4317, dataDirectory = path.joi
       if (route === '/api/health' && request.method === 'GET') {
         return sendJson(response, 200, { app: 'money-lab-local-ledger', ready: true, port: listeningPort, automaticBookingError });
       }
-      if (route === '/api/mobile-sync/status' && request.method === 'GET') return sendJson(response, 200, mobileSync.status());
-      if (route === '/api/mobile-sync/start' && request.method === 'POST') {
-        const body = await parseBody(request);
-        if (!body || typeof body !== 'object' || Array.isArray(body) || body.address !== undefined && typeof body.address !== 'string') throw fail(400, '同步地址格式无效。');
-        return sendJson(response, 200, await mobileSync.start(body.address));
-      }
-      if (route === '/api/mobile-sync/stop' && request.method === 'POST') {
-        await parseBody(request);
-        mobileSync.stop();
-        return sendJson(response, 200, mobileSync.status());
+      if (route.startsWith('/api/mobile-sync/')) {
+        // Legacy clients share an anonymous panel. Only internal lifecycle
+        // calls may omit the owner and retire an arbitrary active listener.
+        const panelId = request.headers['x-sync-panel'] ?? null;
+        if (panelId !== null && !/^[a-zA-Z0-9_-]{1,128}$/.test(panelId)) throw fail(400, '同步窗口标识无效。');
+        if (route === '/api/mobile-sync/status' && request.method === 'GET') return sendJson(response, 200, mobileSync.status(panelId));
+        if (route === '/api/mobile-sync/start' && request.method === 'POST') {
+          const body = await parseBody(request);
+          if (!body || typeof body !== 'object' || Array.isArray(body) || body.address !== undefined && typeof body.address !== 'string') throw fail(400, '同步地址格式无效。');
+          return sendJson(response, 200, await mobileSync.start(body.address, panelId));
+        }
+        if (route === '/api/mobile-sync/stop' && request.method === 'POST') {
+          await parseBody(request);
+          mobileSync.stop(panelId);
+          return sendJson(response, 200, mobileSync.status(panelId));
+        }
       }
       if (route === '/api/rates' && request.method === 'GET') {
         return sendJson(response, 200, rateStatus());
@@ -324,7 +373,7 @@ export async function createLedgerServer({ port = 4317, dataDirectory = path.joi
           const previousById = new Map(state.subscriptions.map(sub => [sub.id, sub]));
           if (Array.isArray(edited.subscriptions)) for (const sub of edited.subscriptions) {
             const previous = previousById.get(sub?.id);
-            if (!previous || subscriptionIntervalMonths(previous) === subscriptionIntervalMonths(sub)) continue;
+            if (!previous || !subscriptionCycleChanged(previous, sub)) continue;
             // Reject invalid schema/one-time fields before the writer can omit intervalMonths: 1.
             if (Object.hasOwn(sub, 'intervalMonths') && (edited.schemaVersion < 4 || sub.recurring !== true)) validateState(edited);
             // A whole-ledger PUT is an edit, not a backup import. Protect direct callers as well
@@ -359,7 +408,7 @@ export async function createLedgerServer({ port = 4317, dataDirectory = path.joi
         delete next._mobileSync;
         const saved = commit(next);
         automaticBookingError = '';
-        mobileSync.stop();
+        mobileSync.stop(undefined, 'book-changed');
         return sendJson(response, 200, saved);
       }
       if (route === '/api/reset' && request.method === 'POST') {
@@ -372,7 +421,7 @@ export async function createLedgerServer({ port = 4317, dataDirectory = path.joi
         const next = body.mode === 'demo' ? makeInitialState(todayLocal()) : makeEmptyState();
         const saved = commit(applyRecurring(next, now()).state);
         automaticBookingError = '';
-        mobileSync.stop();
+        mobileSync.stop(undefined, 'book-changed');
         return sendJson(response, 200, saved);
       }
       if (route === '/api/export' && request.method === 'GET') {
@@ -382,21 +431,7 @@ export async function createLedgerServer({ port = 4317, dataDirectory = path.joi
       if (route.startsWith('/api/')) throw fail(404, '没有找到这个账本接口。');
       if (!['GET', 'HEAD'].includes(request.method)) throw fail(405, '不支持此请求方式。');
 
-      let relative;
-      try { relative = decodeURIComponent(route === '/' ? '/index.html' : route).slice(1); }
-      catch { throw fail(400, '无效的文件地址。'); }
-      const topAllowed = new Set(['index.html', 'app.js', 'icon-select.js', 'icon-select.css', 'styles.css', 'dashboard.css', 'currency-ui.css', 'fresh-ui.css', 'update-ui.js', 'update-ui.css', 'mobile-sync-ui.js', 'mobile-sync.css', 'currencies.mjs', 'engine.mjs', 'subscription-catalog.mjs', 'subscription-overview.mjs', 'subscription-chart.js', 'account-presets.mjs', 'bank-catalog.mjs', 'account-groups.mjs', 'account-cards.js', 'account-cards.css', 'ledger-ui.css', 'subscription-polish.css', 'favicon.svg']);
-      if (!topAllowed.has(relative) && !relative.startsWith('assets/')) throw fail(404, '没有找到此文件。');
-      if (relative.includes('\\') || relative.includes('\0') || relative.split('/').includes('..') || relative.split('/').some(part => part.startsWith('.'))) throw fail(404, '没有找到此文件。');
-      const filename = path.resolve(ROOT, relative);
-      if (!filename.startsWith(`${ROOT}${path.sep}`)) throw fail(404, '没有找到此文件。');
-      let file;
-      try {
-        if (!fs.statSync(filename).isFile()) throw new Error('Not a file');
-        file = fs.readFileSync(filename);
-      } catch { throw fail(404, '没有找到此文件。'); }
-      response.writeHead(200, { 'Content-Type': MIME[path.extname(filename).toLowerCase()] || 'application/octet-stream', 'Content-Length': file.length, 'Cache-Control': 'no-cache' });
-      response.end(request.method === 'HEAD' ? undefined : file);
+      await serveStatic(route, request, response);
     } catch (error) {
       if (response.headersSent) { response.end(); return; }
       const status = error.status || 500;

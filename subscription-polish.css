@@ -157,9 +157,9 @@
   --sub-glow: #8b7cf6;
   --sub-tint: #ecebfb;
   --sub-motif: url(/assets/brands/motifs/generic.svg);
-  --halo-a: 16%;
-  --halo-b: 9%;
-  --halo-c: 20%;
+  --halo-a: 3%;
+  --halo-b: 3%;
+  --halo-c: 12%;
   position: relative;
   isolation: isolate;
   min-width: 0;
@@ -167,10 +167,10 @@
   border: 1px solid transparent;
   border-radius: 22px;
   background:
-    radial-gradient(110% 240px at 100% 0, color-mix(in srgb, var(--sub-glow) 13%, transparent), transparent 100%),
-    linear-gradient(180deg, color-mix(in srgb, var(--sub-tint) 72%, #fff) 0, #fff 280px);
+    radial-gradient(ellipse 73% 180px at 100% 36px, color-mix(in srgb, var(--sub-tint) 94%, white), transparent),
+    linear-gradient(130deg, #fff, #ffffffc9);
   box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--sub-glow) 16%, #fff),
+    0 0 0 1px #ffffffb3,
     0 0 8px color-mix(in srgb, var(--sub-glow) var(--halo-a), transparent),
     0 0 22px 1px color-mix(in srgb, var(--sub-glow) var(--halo-b), transparent),
     0 12px 24px -16px color-mix(in srgb, var(--sub-glow) var(--halo-c), transparent),
@@ -178,12 +178,11 @@
     inset 0 1px 0 #fff;
   transition: box-shadow .2s ease, transform .2s ease;
 }
-/* Equal specificity to fresh-ui's expiry hover rule, loaded after it. */
 .subscription-grid > .subscription-card[data-expiry] { border-top-color: transparent; }
 .subscription-grid > .subscription-card:hover {
-  --halo-a: 26%;
-  --halo-b: 15%;
-  --halo-c: 32%;
+  --halo-a: 6%;
+  --halo-b: 7%;
+  --halo-c: 18%;
   transform: translateY(-2px);
 }
 .subscription-card:has(.service-logo[data-service="chatgpt"]) {
@@ -236,23 +235,14 @@
   position: absolute;
   z-index: -1;
   pointer-events: none;
-  top: 58px;
-  right: 16px;
-  width: 128px;
-  height: 128px;
+  top: 51px;
+  right: 29px;
+  width: min(36%,128px);
+  aspect-ratio: 1;
   background: var(--sub-motif) center/contain no-repeat;
 }
 /* Motifs stay whole, so text wraps before reaching them instead of fading them. */
-.subscription-grid .subscription-card:not(.is-compact) > :is(h3, .membership-tier-badge) { max-width: calc(100% - 136px); }
-.subscription-grid > .subscription-card::after {
-  content: '';
-  position: absolute;
-  inset: 6px;
-  border: 1px solid #ffffffa8;
-  border-radius: 16px;
-  pointer-events: none;
-  z-index: -1;
-}
+.subscription-grid .subscription-card:not(.is-compact) > :is(h3, .membership-tier-badge, .money) { max-width: 59%; }
 .subscription-grid > .subscription-card.paused { --halo-a: 8%; --halo-b: 4%; --halo-c: 10%; }
 .subscription-grid > .subscription-card.paused::before { filter: saturate(.3); opacity: .55; }
 .subscription-grid .subscription-top { align-items: center; gap: 14px; min-height: 52px; }
@@ -275,7 +265,7 @@
 }
 .subscription-grid .subscription-top-actions .icon-btn:hover { background: #fff; color: #495672; border-color: #d9deeb; }
 .subscription-grid .subscription-top-actions .status-pill.paused { background: #edf0f5; color: #637087; border: 1px solid #e3e7ef; font-size: 10px; }
-.subscription-grid .subscription-card > h3 { margin: 19px 0 8px; color: #303b52; font-size: 19px; line-height: 1.45; font-weight: 700; letter-spacing: -.025em; text-shadow: 0 1px 0 #fff, 0 0 4px #fff, 0 0 8px #fff; }
+.subscription-grid .subscription-card > h3 { margin: 19px 0 8px; color: var(--ink); font-size: 19px; line-height: 1.45; font-weight: 700; letter-spacing: -.025em; overflow-wrap: anywhere; }
 .subscription-grid .membership-tier-badge {
   max-width: 100%;
   margin: 0 0 10px;
@@ -288,7 +278,7 @@
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
-.subscription-grid .subscription-card > .money { margin: 10px 0 21px; color: #303c53; font-size: 33px; font-weight: 700; line-height: 1.22; letter-spacing: -1.1px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.subscription-grid .subscription-card > .money { margin: 12px 0 19px; color: var(--ink); font-size: 28px; font-weight: 650; line-height: 1.22; letter-spacing: -1.1px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .subscription-grid .subscription-card > .money small { color: #8790a3; font-size: 11px; font-weight: 500; letter-spacing: 0; white-space: nowrap; }
 .subscription-grid .expiry-banner { align-items: flex-start; gap: 10px; padding: 12px 13px; border-radius: 12px; box-shadow: inset 0 1px 0 #ffffff99; }
 .subscription-grid .expiry-banner > svg { margin-top: 2px; }
@@ -335,9 +325,9 @@
 .subscription-grid .switch::after { width: 18px; height: 18px; top: 3px; left: 3px; box-shadow: 0 1px 4px #25344e1c; }
 .subscription-grid .switch.on { background: var(--subscription-accent); }
 .subscription-grid .switch.on::after { left: 19px; }
-.subscription-grid > .add-card { min-height: 250px; border: 1px dashed #d8ddec; border-radius: 22px; background: linear-gradient(150deg, #fcfcff, #f4f5fc); color: #74809b; box-shadow: inset 0 1px 0 #fff; }
-.subscription-grid > .add-card:hover { background: #f2effc; border-color: #baaedb; color: #75629f; }
-.subscription-grid > .add-card > svg { color: #9a8bbc; background: #eeebf8; box-shadow: 0 4px 10px #594a8b06; }
+.subscription-grid > .add-card { min-height: 250px; border: 1px dashed #d8ddec; border-radius: 22px; background: linear-gradient(150deg, #faf9ff, #eeecf8); color: #74809b; box-shadow: inset 0 1px 0 #fff; }
+.subscription-grid > .add-card:hover { background: #eeecf8; border-color: #9988ed; color: var(--accent-hover); }
+.subscription-grid > .add-card > svg { color: var(--accent-hover); background: #eeecf8; box-shadow: 0 4px 10px #594a8b06; }
 
 /* Share section heights only between cards in the same visual row. The five
    funding tracks also keep balances aligned when an account name wraps. */
@@ -373,34 +363,37 @@
 /* Compact view: the same brand surface, reduced to the key facts. */
 .subscription-view-switch { margin-left: auto; }
 .subscription-view-switch button { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 7px 13px; }
-.subscription-view-switch button.selected { color: #62509d; }
+.subscription-view-switch button.selected { color: var(--accent-hover); }
 .subscription-grid.is-compact { grid-template-columns: repeat(auto-fill, minmax(min(290px, 100%), 1fr)); gap: 20px; align-items: stretch; }
 .subscription-grid.is-compact > :is(.subscription-card, .add-card) { grid-row: auto; }
 .subscription-grid > .subscription-card.is-compact {
   display: flex;
   flex-direction: column;
-  padding: 17px 18px 16px;
-  border-radius: 18px;
+  padding: 21px;
+  border-radius: var(--radius);
   background:
-    radial-gradient(110% 150px at 100% 0, color-mix(in srgb, var(--sub-glow) 13%, transparent), transparent 100%),
-    linear-gradient(180deg, color-mix(in srgb, var(--sub-tint) 72%, #fff) 0, #fff 170px);
+    radial-gradient(ellipse 69% 95% at 99% 12%, var(--sub-tint), transparent),
+    linear-gradient(130deg, #ffffff, #ffffffc4);
 }
-.subscription-grid > .subscription-card.is-compact::after { border-radius: 12px; }
-/* Multiples of 240 / 13.125 keep the blocky Claude mascot on whole pixels. */
-.subscription-grid > .subscription-card.is-compact::before { top: 46px; right: 12px; width: calc(4px * 240 / 13.125); height: calc(4px * 240 / 13.125); }
+.subscription-grid > .subscription-card.is-compact::before {
+  width: min(33%, 107px); top: 40px; right: 39px;
+}
 .compact-head { display: flex; align-items: flex-start; gap: 11px; min-width: 0; }
 .compact-head > :is(.service-logo, .service-icon) { display: grid; place-items: center; flex: 0 0 42px; width: 42px; height: 42px; border-radius: 13px; border: 1px solid #ffffffed; box-shadow: 0 1px 2px #26324a08, 0 5px 12px color-mix(in srgb, var(--subscription-accent) 13%, transparent), inset 0 1px 0 #ffffffb3; }
 .compact-head > .service-logo { padding: 8px; background: #ffffffec; }
 .compact-head > .service-logo img { width: 100%; height: 100%; object-fit: contain; }
 .compact-head > .service-logo[data-service="ttvoice"] { padding: 4px; background: #626ad4; }
-.compact-title { flex: 1; min-width: 0; }
-.subscription-grid .compact-title h3 { margin: 0; color: #303b52; font-size: 15px; font-weight: 700; line-height: 1.4; letter-spacing: -.02em; overflow-wrap: anywhere; }
+.compact-title { flex: 1; min-width: 0; max-width: calc(66% - 57px); }
+.compact-head .subscription-top-actions { margin-left: auto; }
+.subscription-grid .compact-title h3 { margin: 0; color: var(--ink); font-size: 17px; font-weight: 700; line-height: 1.45; letter-spacing: -.01em; overflow-wrap: anywhere; }
 .subscription-grid .compact-title .membership-tier-badge { display: inline-block; margin: 4px 0 0; padding: 2px 7px; font-size: 11px; }
 .compact-head .subscription-top-actions { flex-shrink: 0; gap: 6px; }
 .subscription-grid .compact-head .icon-btn { width: 30px; height: 30px; flex: 0 0 30px; }
-.subscription-grid .subscription-card.is-compact > .money { margin: 11px 0 13px; font-size: 25px; letter-spacing: -.7px; line-height: 1.25; }
-.compact-facts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; }
-.compact-facts > span { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; min-height: 27px; padding: 3px 8px; border: 1px solid transparent; border-radius: 8px; font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
+.subscription-grid .subscription-card.is-compact > .money { max-width: 58%; margin: 20px 0 27px; font-size: 26px; letter-spacing: -.7px; line-height: 1.25; }
+.compact-facts { display: flex; flex-direction: column; align-items: flex-start; gap: 7px; margin-top: auto; padding-top: 12px; border-top: 1px solid var(--line); }
+.compact-control { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; font-size: 12px; }
+.compact-control .switch { flex-shrink: 0; }
+.compact-facts :is(.compact-expiry,.compact-funding) { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; min-height: 27px; padding: 4px 9px; border: 1px solid transparent; border-radius: 8px; font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
 .compact-facts svg { flex-shrink: 0; }
 .compact-expiry { background: var(--expiry-bg); border-color: var(--expiry-line) !important; color: var(--expiry-ink); }
 .compact-expiry b { font-weight: 650; }
@@ -410,22 +403,43 @@
 .compact-funding b { font-weight: 650; }
 .subscription-grid .compact-funding .account-logo { flex: 0 0 18px; width: 18px; height: 18px; border-radius: 5px; background: #fff; }
 .subscription-grid .compact-funding .account-logo :is(img, svg) { width: 14px; height: 14px; }
-.subscription-grid.is-compact > .add-card { min-height: 0; border-radius: 18px; }
+.subscription-grid.is-compact > .add-card { min-height: 184px; border-radius: var(--radius); }
 
-.subscription-legend { border-radius: 14px; border-color: #e6eaf3; background: #ffffffa6; box-shadow: inset 0 1px 0 #fff; }
-.subscription-legend > strong { color: #59667e; }
+
 .subscription-tools { padding: 6px 0; gap: 15px; }
-.subscription-filters { padding: 4px; border: 1px solid #e7eaf3; border-radius: 13px; background: #eef1f8; gap: 3px; }
-.subscription-filters button { min-height: 34px; border-radius: 9px; background: transparent; color: #75819a; font-size: 11px; padding: 8px 11px; }
-.subscription-filters button.selected { color: #6a59a6; background: #fff; box-shadow: 0 2px 5px #33406408; }
-.subscription-filters button:hover:not(.selected) { background: #e8eaf4; color: #586786; }
+.subscription-filters { padding: 4px; border: 1px solid #e7eaf3; border-radius: 13px; background: #eeecf8; gap: 3px; }
+.subscription-filters button { min-height: 34px; border-radius: 9px; background: transparent; color: var(--muted); font-size: 12px; padding: 8px 11px; }
+.subscription-filters button.selected { color: var(--accent-hover); background: #fff; box-shadow: 0 2px 5px #33406408; }
+.subscription-filters button:hover:not(.selected) { background: #eeecf8; color: #586786; }
 .subscription-search { min-height: 42px; border-radius: 12px; border-color: #e0e5ef; box-shadow: inset 0 1px 2px #27344b03; color: #526078; }
-.subscription-search:focus { border-color: #b6a8d7; box-shadow: 0 0 0 3px #8b76bc14; }
-.subscription-count { color: #8993a8; font-size: 11px; margin-top: 4px; }
+.subscription-search:focus { border-color: #9988ed; box-shadow: 0 0 0 3px #8b76bc14; }
+.subscription-count { color: var(--muted); font-size: 11px; margin-top: 4px; }
+
+.subscription-summary button { text-align: left; color: var(--accent-hover); }
+.subscription-summary button b { font-size: clamp(14px,1.45vw,21px); }
+.subscription-summary button:hover { border-color: #aaa0e3; }
+.subscription-summary button svg { vertical-align: -1px; }
+.subscription-count button { margin-inline-start: 10px; }
+.booking-tools, .booking-heading, .booking-group > button { display: flex; align-items: center; gap: 12px; }
+.booking-tools .segmented { margin: 0; }
+.booking-tools { justify-content: space-between; flex-wrap: wrap; color: var(--muted); font-size: 13px; margin-bottom: 18px; }
+.booking-heading { border-radius: 14px; background: #f2efff; padding: 13px; flex-wrap: wrap; }
+.booking-heading div, .booking-group button > span:nth-child(2) { flex: 1; min-width: 95px; overflow-wrap: anywhere; }
+.booking-heading h3 { font-size: 15px; }
+.booking-heading strong { margin-left: auto; overflow-wrap: anywhere; }
+.booking-group small { display: block; color: var(--muted); font-size: 12px; margin-top: 4px; }
+.booking-group > button { padding: 12px; width: 100%; text-align: left; border-radius: 12px; }
+.booking-group > button b { max-width: 40%; overflow-wrap: anywhere; }
+.booking-group > button:hover { background: #f7f6fc; }
+@media (max-width: 500px) {
+  .booking-group > button { padding-inline: 0; gap: 6px; }
+  .booking-group > button b { font-size: 12px; }
+  .booking-group > button > svg, .subscription-summary button b svg { display: none; }
+}
 
 /* Editing remains the existing form, including accessible native selects. */
 .modal:has(#subscription-form) { width: 760px; border-color: #ffffffd9; border-radius: 24px; box-shadow: 0 22px 70px #27344b26, 0 3px 12px #27344b0a; }
-.modal:has(#subscription-form) .modal-head { padding: 25px 28px 23px; border-bottom-color: #e8ecf4; background: radial-gradient(ellipse at 100% 0, #ede9fa 0, transparent 65%), #fcfcff; }
+.modal:has(#subscription-form) .modal-head { padding: 25px 28px 23px; border-bottom-color: #e8ecf4; background: radial-gradient(ellipse at 100% 0, #ede9fa 0, transparent 65%), #faf9ff; }
 .modal:has(#subscription-form) .modal-head h2 { color: #3f4a64; font-size: 22px; letter-spacing: -.035em; }
 .modal:has(#subscription-form) .modal-head p { color: #7a869d; font-size: 12px; line-height: 1.65; }
 .modal:has(#subscription-form) .modal-body { padding: 25px 28px 27px; background: #fff; }
@@ -466,7 +480,7 @@
 #subscription-form .modal-footer { padding-top: 21px; margin-top: 25px; border-color: #e7ebf3; }
 #subscription-form .modal-footer .btn-primary { background: linear-gradient(145deg, #8e79bd, #7d69ad); box-shadow: inset 0 1px 0 #ffffff26, 0 5px 12px #7e68ad21; }
 #subscription-form .modal-footer .delete-btn { color: #ac6b7d; background: #fcf5f7; border-color: #f1dfe6; }
-:is(.subscription-grid, .subscription-filters, #subscription-form) button:focus-visible { outline: 2px solid #a191c5; outline-offset: 3px; }
+:is(.subscription-grid, .subscription-filters, #subscription-form) button:focus-visible { outline: 2px solid #9988ed; outline-offset: 3px; }
 
 @media (max-width: 1270px) {
   .subscription-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -487,9 +501,9 @@
 @media (max-width: 600px) {
   .subscription-grid { grid-template-columns: minmax(0, 1fr); }
   .subscription-grid > .subscription-card { border-radius: 19px; }
-  .subscription-grid > .subscription-card::before { width: calc(6px * 240 / 13.125); height: calc(6px * 240 / 13.125); }
-  .subscription-grid > .subscription-card::after { border-radius: 13px; }
-  .subscription-grid .subscription-card > .money { font-size: 32px; }
+
+
+  .subscription-grid .subscription-card > .money { font-size: 25px; }
   .subscription-grid > .add-card { min-height: 175px; border-radius: 19px; }
   #subscription-form .membership-shortcuts { grid-template-columns: repeat(3, minmax(0,1fr)); gap: 7px; }
   #subscription-form .membership-choice { min-height: 58px; flex-direction: column; gap: 6px; padding: 9px 4px; }
@@ -502,7 +516,7 @@
 @media (max-width: 480px) {
   .subscription-filters { gap: 3px; }
   .subscription-filters button { flex: 1 0 auto; padding: 8px 9px; font-size: 11px; }
-  .subscription-legend { gap: 8px 12px; font-size: 10px; }
+
   #subscription-form > .form-grid, #subscription-form .subscription-monthly-fields, #subscription-form .tier-picker-row, #subscription-form .linked-account-fields { grid-template-columns: minmax(0,1fr); }
   #subscription-form .linked-account-row { padding: 10px; gap: 7px; }
   #subscription-form .modal-footer { gap: 8px; flex-wrap: wrap; }

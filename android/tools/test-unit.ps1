@@ -17,6 +17,9 @@ $Sources = @(
   (Join-Path $Source 'PaymentRouting.java'),
   (Join-Path $Source 'PaymentPageParser.java'),
   (Join-Path $Source 'MobileLedger.java'),
+  (Join-Path $Source 'TransactionList.java'),
+  (Join-Path $Source 'BookingPlan.java'),
+  (Join-Path $Source 'AccountGroups.java'),
   (Join-Path $Source 'AppleBalance.java'),
   (Join-Path $Source 'SubscriptionDetails.java'),
   (Join-Path $Source 'SubscriptionOverview.java'),
@@ -31,6 +34,10 @@ $Sources = @(
   (Join-Path $Tests 'PaymentRoutingTest.java'),
   (Join-Path $Tests 'PaymentPageParserTest.java'),
   (Join-Path $Tests 'MobileLedgerTest.java'),
+  (Join-Path $Tests 'TransactionListTest.java'),
+  (Join-Path $Tests 'BookingPlanTest.java'),
+  (Join-Path $Tests 'AccountGroupsTest.java'),
+  (Join-Path $Tests 'SyncClientTest.java'),
   (Join-Path $Tests 'Schema4Test.java'),
   (Join-Path $Tests 'BudgetCategoriesTest.java'),
   (Join-Path $Tests 'SubscriptionDetailsTest.java'),
@@ -46,7 +53,7 @@ $Sources = @(
 foreach($Stub in @('android\content\Context.java','android\os\Build.java','android\util\AtomicFile.java','android\util\Base64.java')) { $Sources += Join-Path $Tools ('test-stubs\'+$Stub) }
 & javac.exe '-J-Duser.language=en' '-encoding' 'UTF-8' '-cp' $JsonJar '-d' $Output @Sources
 if($LASTEXITCODE -ne 0) { throw 'Android unit-test compilation failed.' }
-foreach($Class in @('PaymentParserTest','PaymentRoutingTest','PaymentPageParserTest','MobileLedgerTest','Schema4Test','BudgetCategoriesTest','SubscriptionDetailsTest','SubscriptionRenewalTest','SubscriptionOverviewTest','LedgerStoreTest','UpdatePolicyTest','UpdatePresentationTest','UpdateTransportTest','UpdateSourcesTest','UpdateSourceClientTest')) {
+foreach($Class in @('PaymentParserTest','PaymentRoutingTest','PaymentPageParserTest','MobileLedgerTest','TransactionListTest','BookingPlanTest','AccountGroupsTest','SyncClientTest','Schema4Test','BudgetCategoriesTest','SubscriptionDetailsTest','SubscriptionRenewalTest','SubscriptionOverviewTest','LedgerStoreTest','UpdatePolicyTest','UpdatePresentationTest','UpdateTransportTest','UpdateSourcesTest','UpdateSourceClientTest')) {
   & java.exe '-Dfile.encoding=UTF-8' '-cp' ($Output+';'+$JsonJar) ('com.moneylab.superledger.mobile.'+$Class)
   if($LASTEXITCODE -ne 0) { throw ('Android Java unit test failed: '+$Class) }
 }

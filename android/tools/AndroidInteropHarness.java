@@ -17,7 +17,18 @@ public class AndroidInteropHarness {
     String action=args[0];
     LedgerStore store=LedgerStore.get(new Context(new File(args[1])));
     JSONObject output=new JSONObject();
-    if(action.equals("schema4-create")) {
+    if(action.equals("one-off")) {
+      String past = LocalDate.parse(LedgerStore.today()).minusMonths(5).withDayOfMonth(1).toString();
+      store.saveSubscription(new JSONObject().put("id", "one_off").put("name", "单次服务")
+          .put("accountId", "wallet").put("amount", 100).put("startDate", past).put("billingDay", 1)
+          .put("recurring", false).put("active", true));
+    } else if(action.equals("one-off-to-monthly")) {
+      store.saveSubscription(new JSONObject().put("id", "one_off").put("recurring", true));
+      JSONObject state = store.snapshot().getJSONObject("state");
+      JSONObject sub = com.moneylab.superledger.mobile.MobileLedger.find(state.getJSONArray("subscriptions"), "one_off");
+      output.put("nextDue", com.moneylab.superledger.mobile.MobileLedger.nextSubscriptionDue(sub, LedgerStore.today()))
+          .put("today", LedgerStore.today()).put("keys", sub.getJSONArray("processedOccurrences"));
+    } else if(action.equals("schema4-create")) {
       store.saveSettings(new JSONObject().put("customCategories",new JSONObject().put("expense",new JSONArray().put("宠物")).put("income",new JSONArray().put("稿费"))).put("categoryBudgets",new JSONObject().put("宠物",4567)).put("schema4Opaque",new JSONObject().put("value","preserved")));
       store.saveGoal(new JSONObject().put("id","schema4_goal").put("name","有日期的心愿").put("target",10001).put("saved",101).put("deadline","2030-01-31"));
       store.saveSubscription(new JSONObject().put("id","schema4_annual").put("name","年付互操作").put("accountId","wallet").put("amount",101).put("startDate","2024-02-29").put("billingDay",31).put("intervalMonths",12).put("startHour",9).put("billingHour",18).put("recurring",true).put("active",true).put("expiresOn","2024-02-29"));
@@ -97,17 +108,23 @@ public class AndroidInteropHarness {
     } else if(action.equals("sync")||action.equals("sync-no-ack")||action.equals("sync-until-settled")) {
       String qr=new String(Files.readAllBytes(Paths.get(args[2])),StandardCharsets.UTF_8);
       SyncClient.Pairing pairing=SyncClient.parsePairing(qr);
-      int rounds=0;
-      do {
+      if (action.equals("sync-until-settled")) {
+        store.startSync();
+        try {
+          SyncClient.BatchResult result = SyncClient.synchronizeBatches(pairing,store);
+          output.put("rounds",result.rounds).put("hasMore",result.hasMore);
+        } finally { store.endSync(); }
+      } else {
         JSONObject request=store.syncRequest(UUID.randomUUID().toString());
         JSONObject response=SyncClient.synchronize(pairing,request);
-        output.put("request",request).put("response",response);
+        output.put("request",request).put("response",response).put("rounds",1);
         if(!action.equals("sync-no-ack"))store.applyResponse(response,request);
-        rounds++;
-      }while(action.equals("sync-until-settled")&&rounds<20&&store.syncRequest(UUID.randomUUID().toString()).getJSONArray("operations").length()>0);
-      output.put("rounds",rounds);
+      }
     } else if(action.equals("pairing-validation")) {
       JSONObject value=new JSONObject(new String(Files.readAllBytes(Paths.get(args[2])),StandardCharsets.UTF_8));
+      String address = value.getJSONArray("addresses").getString(0);
+      value.put("addresses", new JSONArray().put(address).put(address + "/"));
+      check(SyncClient.parsePairing(value.toString()).addresses.size() == 1, "Duplicate routes must not multiply connection retries");
       String[] invalid={"http://8.8.8.8:12345","http://127.0.0.1:12345","http://localhost:12345","http://192.168.001.1:12345","http://192.168.1.1:80","http://192.168.1.1:12345/path","https://192.168.1.1:12345"};
       for(String endpoint:invalid){value.put("addresses",new JSONArray().put(endpoint));boolean rejected=false;try{SyncClient.parsePairing(value.toString());}catch(Exception expected){rejected=true;}check(rejected,"Unsafe pairing accepted: "+endpoint);}
       JSONObject old=new JSONObject(new String(Files.readAllBytes(Paths.get(args[2])),StandardCharsets.UTF_8));old.remove("protocolVersion");boolean oldRejected=false;try{SyncClient.parsePairing(old.toString());}catch(Exception expected){oldRejected=true;}check(oldRejected,"Old desktop QR must not accept full entity queue");

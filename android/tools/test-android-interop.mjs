@@ -4,7 +4,9 @@ import { promisify } from 'node:util';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
-import { nextSubscriptionDue } from '../../engine.mjs';
+import { nextSubscriptionDue, makeInitialState, beijingDateTime, validateState } from '../../engine.mjs';
+import { bookingPlan } from '../../subscription-overview.mjs';
+import { recentWeek, expenseComparison } from '../../assets/workspace.mjs';
 import { appleBalanceRegions } from '../../account-presets.mjs';
 import { createLedgerServer } from '../../server.mjs';
 import { networkChoices } from '../../mobile-sync.mjs';
@@ -19,6 +21,7 @@ const androidRegions=[...fs.readFileSync(path.join(source,'AppleBalance.java'),'
 assert.deepEqual(androidRegions,appleBalanceRegions,'Apple regions must match desktop');
 const files=[path.join(tools,'AndroidInteropHarness.java'),...['SyncClient','LedgerStore','MobileLedger','AppleBalance','SubscriptionDetails','SubscriptionOverview','PaymentParser','PaymentRouting','PaymentPageParser','UpdatePolicy','UpdateSources'].map(n=>path.join(source,n+'.java'))];
 files.push(generateLedgerCategories(build));
+files.push(path.join(tools, 'DashboardParity.java'), path.join(source, 'TransactionList.java'), path.join(source, 'BookingPlan.java'));
 const testSource=path.join(root,'android','app','src','test','java','com','moneylab','superledger','mobile');
 const testNames=['PaymentParserTest','PaymentRoutingTest','PaymentPageParserTest','LedgerStoreTest','MobileLedgerTest','Schema4Test','BudgetCategoriesTest','SubscriptionDetailsTest','SubscriptionRenewalTest','SubscriptionOverviewTest','UpdatePolicyTest'];
 files.push(...testNames.map(n=>path.join(testSource,n+'.java')));
@@ -47,9 +50,45 @@ async function java(action,extra='',profile=phone){
 }
 const checks=[];
 try{
+  // Freeze the clock so both implementations see the same Beijing day, including midnight and February 29.
+  for (const iso of ['2024-02-28T16:00:00Z', '2026-12-31T15:59:00Z', '2027-01-01T01:00:00Z']) {
+    const now = new Date(iso), {date} = beijingDateTime(now), month = date.slice(0, 7);
+    const state = makeInitialState(date);
+    state.schemaVersion = 4;
+    state.accounts.push({id:'usd', type:'银行卡', name:'旅行账户', openingBalance:1200,
+      currency:'USD', cnyRate:'7.1', rateMode:'manual', color:'#795BDC'});
+    state.transactions.push({id:'fx', type:'expense', title:'跨币种测试', category:'旅行', accountId:'usd',
+      amount:101, currency:'USD', cnyRate:'7.25', date, note:''});
+    state.subscriptions.push({...state.subscriptions[0], id:'fxplan', name:'季度订阅', accountId:'usd',
+      startDate:'2023-11-30', intervalMonths:3, billingDay:31, startHour:6, billingHour:9,
+      currency:'USD', amount:1599, processedOccurrences:['fxplan:2023-11']});
+    validateState(state);
+    const before = structuredClone(state);
+    const sample = path.join(build, 'dashboard.json');
+    fs.writeFileSync(sample, JSON.stringify({state, clock:now.getTime()}));
+    const {stdout} = await execute('java.exe', ['-Dfile.encoding=UTF-8', '-cp', [classes,jar].join(path.delimiter),
+      'com.moneylab.superledger.mobile.DashboardParity', sample]);
+    const actual = JSON.parse(stdout);
+    assert.deepEqual(actual.week, recentWeek(state.transactions, date).map(day => [day.date, day.count]));
+    for (const cumulative of [false, true]) {
+      const expected = expenseComparison(state, month, date, cumulative).map(day => [day.date, day.value, day.previous]);
+      assert.deepEqual(actual[cumulative ? 'cumulative' : 'daily'], expected);
+    }
+    for (const days of [7, 30, 90]) {
+      const plan = bookingPlan(state, days, now);
+      assert.deepEqual(actual[days], [plan.through, plan.count, plan.groups.map(group => [
+        group.account.id, group.currency, group.balance, String(group.required), String(group.shortfall),
+        group.rows.map(row => [row.sub.id, row.first, row.count, row.pending, String(row.cost)]),
+      ])]);
+    }
+    assert.deepEqual(state, before);
+  }
+  checks.push('dashboard date strip, expense curves and all three booking previews agree at leap day and year change');
   await start();let state=await api('/api/state');state.accounts=[{id:'wallet',name:'微信',type:'数字钱包',providerId:'wechat',openingBalance:10000000,color:'#28b877'}];await api('/api/state',{state,expectedRevision:state.revision},'PUT');
   await pair();let r=await java('sync');assert.equal(r.snapshot.state.accounts.length,1);assert.equal(r.snapshot.operations.length,0);checks.push('actual Java AES-GCM request/response and first pairing');
-  await java('pairing-validation');checks.push('public IP, loopback, hostname, padded IP, port, path and scheme rejection');
+  await java('pairing-validation');checks.push('duplicate routes collapsed, public IP, loopback, hostname, padded IP, port, path and scheme rejected');
+  r=await java('sync-until-settled');assert.equal(r.rounds,1);assert.equal(r.hasMore,false);
+  checks.push('production batch sync pulls once even with an empty mobile queue');
   await java('add','510');r=await java('sync');assert.equal(r.request.operations.length,500);assert.equal(r.snapshot.operations.length,10);assert.equal(r.snapshot.state.transactions.length,510);checks.push('500-operation batch retains unsent local records');
   r=await java('sync-no-ack');assert.equal(r.snapshot.operations.length,10);assert.equal((await api('/api/state')).transactions.length,510);
   await stop();await start();await pair();r=await java('sync');assert.equal(r.response.summary.duplicates,10);assert.equal(r.snapshot.operations.length,0);assert.equal(r.snapshot.state.transactions.length,510);checks.push('lost ACK across native JVM and desktop restart retries without duplicates');
@@ -95,9 +134,26 @@ try{
   r=await java('stale-funding-wallet');const staleDate=r.today;await java('sync');state=await api('/api/state');state.transactions.push({id:'desktop_stale_spend',type:'expense',amount:100,accountId:'stale_wallet',category:'其他支出',title:'电脑已使用缓存中的余额',date:staleDate,note:''});await api('/api/state',{state,expectedRevision:state.revision},'PUT');
   r=await java('stale-funding-plan');const recoveredExpiry=r.expectedExpiry;r=await java('sync');assert.equal(r.response.conflicts.some(c=>c.retryWhenFunded),true);assert.equal(r.snapshot.state.transactions.filter(t=>t.subscriptionId==='stale_member').length,0);assert.equal(r.snapshot.state.subscriptions.find(s=>s.id==='stale_member').processedOccurrences.length,0);
   state=await api('/api/state');state.transactions.push({id:'desktop_stale_topup',type:'income',amount:100,accountId:'stale_wallet',category:'其他收入',title:'电脑补足待扣账期',date:state.subscriptions.find(s=>s.id==='stale_member').startDate,note:''});await api('/api/state',{state,expectedRevision:state.revision},'PUT');
-  r=await java('sync-until-settled');assert.ok(r.rounds<=2);assert.equal(r.snapshot.conflicts.length,0);assert.equal(r.snapshot.operations.length,0);assert.equal(r.snapshot.state.transactions.filter(t=>t.subscriptionId==='stale_member').length,1);assert.equal(r.snapshot.state.subscriptions.find(s=>s.id==='stale_member').expiresOn,recoveredExpiry);checks.push('stale mobile funding is held without a local debit, then a desktop top-up settles the pending period and retry acknowledgement automatically');
+  r=await java('sync-until-settled');assert.ok(r.rounds<=2);assert.equal(r.hasMore,false);assert.equal(r.snapshot.conflicts.length,0);assert.equal(r.snapshot.operations.length,0);assert.equal(r.snapshot.state.transactions.filter(t=>t.subscriptionId==='stale_member').length,1);assert.equal(r.snapshot.state.subscriptions.find(s=>s.id==='stale_member').expiresOn,recoveredExpiry);checks.push('stale mobile funding is held without a local debit, then a desktop top-up settles the pending period and retry acknowledgement automatically');
   r=await java('schema4-create');const javaAnnual={nextDue:r.nextDue,keys:r.keys};r=await java('sync');assert.equal(r.response.conflicts.length,0,JSON.stringify(r.response.conflicts));state=await api('/api/state');let annual=state.subscriptions.find(s=>s.id==='schema4_annual');assert.equal(state.schemaVersion,4);assert.equal(nextSubscriptionDue(annual,new Date()),javaAnnual.nextDue);assert.deepEqual([...annual.processedOccurrences].sort(),[...javaAnnual.keys].sort());assert.equal(annual.intervalMonths,12);assert.equal(state.goals.find(g=>g.id==='schema4_goal').deadline,'2030-01-31');assert.equal(state.settings.categoryBudgets['宠物'],4567);assert.equal(state.settings.schema4Opaque.value,'preserved');
   state.settings.monthlyBudget=654321;await api('/api/state',{state,expectedRevision:state.revision},'PUT');r=await java('sync');assert.equal(r.snapshot.state.settings.categoryBudgets['宠物'],4567);assert.deepEqual(r.snapshot.state.settings.customCategories,{expense:['宠物'],income:['稿费']});await java('schema4-edit');r=await java('sync');state=await api('/api/state');assert.equal(state.settings.monthlyBudget,765432);assert.equal(state.settings.schema4Opaque.value,'preserved');assert.equal(state.settings.categoryBudgets['宠物'],4567);checks.push('schema 4 annual leap-day schedule and occurrence keys agree in Java and JS; custom categories, category budgets, deadline and opaque settings survive both directions');
+  await java('one-off');
+  r = await java('sync');
+  assert.equal(r.response.conflicts.length, 0);
+  const change = await java('one-off-to-monthly');
+  r = await java('sync-until-settled');
+  assert.equal(r.snapshot.conflicts.length, 0);
+  assert.equal(r.snapshot.operations.length, 0);
+  state = await api('/api/state');
+  const converted = state.subscriptions.find(s => s.id === 'one_off');
+  assert.equal(converted.recurring, true);
+  assert.equal(nextSubscriptionDue(converted, new Date()), change.nextDue);
+  assert.deepEqual([...converted.processedOccurrences].sort(), [...change.keys].sort());
+  for (const ledger of [state, r.snapshot.state]) {
+    const oldCharges = ledger.transactions.filter(tx => tx.subscriptionId === 'one_off' && tx.date < change.today);
+    assert.equal(oldCharges.length, 1);
+  }
+  checks.push('switching a one-time booking to monthly keeps the original charge and skips elapsed dates on both devices');
   const report={passed:true,checks,scope:'Production Android Java sources on JDK with test-only platform adapters; not an Android runtime/device test.',completedAt:new Date().toISOString()};
   fs.writeFileSync(path.join(build,'report.json'),JSON.stringify(report,null,2));
   fs.writeFileSync(path.join(tools,'native-interop-latest.json'),JSON.stringify({...report,artifacts:build},null,2));
